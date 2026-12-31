@@ -30,3 +30,7 @@ It won't be a code editor, and it won't have extensions or a debugger.
 BloodPanel will be written in [Blood](https://github.com/anomalyco/blood), a new language that is still in early pre-alpha.
 
 This is an independent project. It is not affiliated with or endorsed by Anomaly, the makers of Blood.
+
+## License
+
+[MIT](LICENSE)
