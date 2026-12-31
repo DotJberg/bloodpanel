@@ -10,11 +10,10 @@ pub fn main() -> u8 {
         let args = std.os.args()
         if args.len() != 1 { std.sys.Stdio.eprintln("usage: bench FILE"); return 2 }
         let clock = std.time.Timer.start()
-        let text = match bloodpanel.load(args[0]) {
-            .Ok(t) => move t
+        let s = match bloodpanel.open(args[0]) {
+            .Ok(app) => move app
             .Err(why) => { std.sys.Stdio.eprintln(why); return 1 }
         }
-        let s = bloodpanel.App.open(args[0], move text)
         let opened = clock.elapsed_ns()
         let sh = ui.Window.open(1000.0, 720.0, "bench", .Dark, .Headless { scale: .Retina2x })
         defer sh.close()
@@ -38,9 +37,20 @@ pub fn main() -> u8 {
         scene.invalidate()
         frame(mut scene, mut sh, s)
         let jumped = jump.elapsed_ns()
+        let typed: Vec<u64> = []
+        bloodpanel.on(mut s, .Key { key: .Up, mods: ui.Mods { cmd: true }, geo }, mut cmds)
+        for i in 0..200 {
+            let t = std.time.Timer.start()
+            bloodpanel.on(mut s, .Type { text: if i % 40 == 39 { "\n" } else { "x" }, geo }, mut cmds)
+            scene.invalidate()
+            frame(mut scene, mut sh, s)
+            typed.push(t.elapsed_ns())
+        }
+        typed.sort()
         times.sort()
         std.sys.Stdio.eprintln("read and index ${us(opened)} us, first frame at ${us(first)} us, jump to end ${us(jumped)} us")
         std.sys.Stdio.eprintln("scroll frame: median ${us(times[FRAMES / 2])} us, 99th percentile ${us(times[FRAMES * 99 / 100])} us, worst ${us(times[FRAMES - 1])} us")
+        std.sys.Stdio.eprintln("typing at the top: median ${us(typed[100])} us, 99th percentile ${us(typed[198])} us")
         0
     }
 }

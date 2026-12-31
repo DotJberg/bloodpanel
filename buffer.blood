@@ -1,42 +1,173 @@
-/// Text of one open file, and the maths between bytes, lines and screen columns. No I/O.
+/// Text of one open file: editing, undo, and the maths between bytes, lines and columns. No I/O.
 namespace bloodpanel
 
 pub const TAB: u64 = 4
 priv const CHECKPOINT_LINES: u64 = 256
 
+/// Undo memory per file. Past this, the oldest edits are forgotten.
+priv const HISTORY: ui.doc.HistoryLimit = ui.doc.HistoryLimit { edits: 1_000_000, bytes: 268_435_456 }
+
+/// How an edit was made. Neighboring edits of the same kind undo together.
+@derive(Copy, Eq)
+pub enum Kind { Typing, Erasing, Other }
+
+/// Where the last edit ended, to decide whether the next one belongs with it.
+@derive(Copy)
+priv struct Trail { priv kind: Kind, priv at: u64, priv space: bool }
+
 pub struct Buffer {
-    pub text: str
+    priv doc: ui.doc.Document
     /// Byte offset where each line starts. Never empty.
     pub starts: Vec<u64>
-    /// Longest line in bytes, used to limit sideways scrolling.
-    pub longest: u64
+    /// Longest line in bytes, used to limit sideways scrolling. Edits never shrink it.
+    pub longest: u64 = 0
     /// Lexer state at the start of every 256th line, filled in as far as anyone has scrolled.
     priv marks: Vec<syntax.Lexer>
+    /// One flag per undo step: true when it undoes together with the step before it.
+    priv joins: Vec<bool> = []
+    priv redo_joins: Vec<bool> = []
+    priv trail: Option<Trail> = .None
+    /// Steps away from the text as opened, and where the saved version sits on that scale.
+    priv pos: i64 = 0
+    priv saved: Option<i64> = .Some(0)
+    /// What this file uses for line breaks and for one level of indentation.
+    pub eol: str
+    pub indent: str
 }
 
 pub fn Buffer.new(move text: str, language: str) -> Buffer {
     let starts: Vec<u64> = [0]
-    let longest: u64 = 0
-    let bytes: [u8] = text
-    let from: u64 = 0
-    for i in 0..bytes.len() {
-        if bytes[i] == 10 {
-            longest = std.num.max(longest, i - from)
-            from = i + 1
-            starts.push(from)
-        }
+    for i in 0..text.len() { if text.byte(i) == 10 { starts.push(i + 1) } }
+    let eol = if starts.len() > 1 && starts[1] > 1 && text.byte(starts[1] - 2) == 13 { "\r\n" } else { "\n" }
+    let b = Buffer { doc: ui.doc.Document.new(move text, HISTORY), starts: move starts, marks: [syntax.start(language)], eol: move eol, indent: "    " }
+    for i in 0..b.lines() { b.longest = std.num.max(b.longest, b.line_end(i) - b.starts[i]) }
+    b.indent = b.guess_indent()
+    b
+}
+
+pub fn Buffer.text(b: Buffer) -> view str from { b } { b.doc.text() }
+
+pub fn Buffer.len(b: Buffer) -> u64 { b.doc.len() }
+
+pub fn Buffer.dirty(b: Buffer) -> bool { b.saved != .Some(b.pos) }
+
+pub fn Buffer.mark_saved(mut b: Buffer) { b.saved = .Some(b.pos); b.trail = .None }
+
+/// No version of this text is on disk any more.
+pub fn Buffer.mark_unsaved(mut b: Buffer) { b.saved = .None }
+
+/// The next edit starts a new undo step.
+pub fn Buffer.end_step(mut b: Buffer) { b.trail = .None }
+
+/// A tab, or the smallest run of leading spaces near the top of the file.
+priv fn Buffer.guess_indent(b: Buffer) -> str {
+    let least: u64 = 9
+    for i in 0..std.num.min(b.lines(), 1000) {
+        let (from, end) = (b.starts[i], b.line_end(i))
+        if from < end && b.text().byte(from) == 9 { return "\t" }
+        let n: u64 = 0
+        while from + n < end && b.text().byte(from + n) == 32 { n += 1 }
+        // One space is usually a comment's margin, not indentation.
+        if n > 1 && from + n < end { least = std.num.min(least, n) }
     }
-    longest = std.num.max(longest, bytes.len() - from)
-    Buffer { text: move text, starts: move starts, longest, marks: [syntax.start(language)] }
+    if least > 8 { "    " } else { std.text.repeat(" ", least) }
+}
+
+/// Replaces `sel` with `text`. Returns where the caret goes, or nothing if the text didn't change.
+pub fn Buffer.edit(mut b: Buffer, sel: ui.doc.Selection, text: str, kind: Kind) -> Option<u64> {
+    let .Some(d) = b.doc.apply(b.doc.rev(), .Replace { selection: sel, text: text.clone() }) else { return .None }
+    b.reindex(d)
+    let space = text.len() > 0 && text.byte(text.len() - 1) <= 32
+    let joined = if b.trail is .Some(t) {
+        kind == t.kind && !(kind is .Other) && !(t.space && !space)
+            && (d.at == t.at || d.at + d.deleted_len == t.at)
+    } else { false }
+    b.trail = .Some(Trail { kind, at: d.at + d.inserted_len, space })
+    b.redo_joins.clear()
+    b.joins.push(joined)
+    b.pos += 1
+    if b.saved is .Some(p) && p >= b.pos { b.saved = .None }
+    // The document forgets its oldest steps when it runs out of room, so forget their flags too.
+    if b.joins.len() > b.doc.undo_len() { b.joins.drop_front(b.joins.len() - b.doc.undo_len()) }
+    b.doc.last_caret()
+}
+
+pub fn Buffer.undo(mut b: Buffer) -> Option<u64> {
+    let caret: Option<u64> = .None
+    loop {
+        let .Some(d) = b.doc.apply(b.doc.rev(), .Undo) else { break }
+        b.reindex(d)
+        b.pos -= 1
+        caret = b.doc.last_caret()
+        let joined = b.joins.pop() ?? false
+        b.redo_joins.push(joined)
+        if !joined { break }
+    }
+    b.trail = .None
+    caret
+}
+
+pub fn Buffer.redo(mut b: Buffer) -> Option<u64> {
+    let caret: Option<u64> = .None
+    loop {
+        let .Some(d) = b.doc.apply(b.doc.rev(), .Redo) else { break }
+        b.reindex(d)
+        b.pos += 1
+        caret = b.doc.last_caret()
+        b.joins.push(b.redo_joins.pop() ?? false)
+        if b.redo_joins.is_empty() || !b.redo_joins[b.redo_joins.len() - 1] { break }
+    }
+    b.trail = .None
+    caret
+}
+
+/// Brings line starts and lexer checkpoints up to date after one splice.
+priv fn Buffer.reindex(mut b: Buffer, d: ui.doc.EditDelta) {
+    let first = b.line_of(d.at)
+    let last = b.line_of(d.at + d.deleted_len)
+    let starts: Vec<u64> = Vec.with_capacity(b.starts.len() + 16)
+    for i in 0..=first { starts.push(b.starts[i]) }
+    for i in d.at..d.at + d.inserted_len { if b.doc.text().byte(i) == 10 { starts.push(i + 1) } }
+    let changed = starts.len()
+    for i in last + 1..b.starts.len() { starts.push(b.starts[i] - d.deleted_len + d.inserted_len) }
+    b.starts = move starts
+    for i in first..changed { b.longest = std.num.max(b.longest, b.line_end(i) - b.starts[i]) }
+    b.marks.truncate(first / CHECKPOINT_LINES + 1)
+}
+
+/// Makes the text equal to `text` by replacing only the part that differs, so the caret, the
+/// scroll position and undo all survive a file changing on disk.
+pub fn Buffer.adopt(mut b: Buffer, text: str, sel: ui.doc.Selection) -> ui.doc.Selection {
+    let old = b.text()
+    let limit = std.num.min(old.len(), text.len())
+    let head: u64 = 0
+    while head < limit && old.byte(head) == text.byte(head) { head += 1 }
+    head = text.floor_char_boundary(head)
+    let tail: u64 = 0
+    while tail < limit - head && old.byte(old.len() - tail - 1) == text.byte(text.len() - tail - 1) { tail += 1 }
+    while !text.is_char_boundary(text.len() - tail) { tail -= 1 }
+    let gone = ui.doc.Selection { anchor: head, caret: old.len() - tail }
+    b.trail = .None
+    let rev = b.doc.rev()
+    let .Some(d) = b.doc.apply(rev, .Replace { selection: gone, text: text[head..text.len() - tail].clone() }) else { return sel }
+    b.reindex(d)
+    b.redo_joins.clear()
+    b.joins.push(false)
+    b.pos += 1
+    if b.joins.len() > b.doc.undo_len() { b.joins.drop_front(b.joins.len() - b.doc.undo_len()) }
+    let moved = ui.doc.remap_selection(sel, d)
+    ui.doc.Selection {
+        anchor: ui.doc.boundary(b.text(), moved.anchor, .Before), caret: ui.doc.boundary(b.text(), moved.caret, .Before)
+    }
 }
 
 pub fn Buffer.lines(b: Buffer) -> u64 { b.starts.len() }
 
 /// End of a line's visible text, without its line break.
 pub fn Buffer.line_end(b: Buffer, line: u64) -> u64 {
-    if line + 1 >= b.starts.len() { return b.text.len() }
+    if line + 1 >= b.starts.len() { return b.len() }
     let end = b.starts[line + 1] - 1
-    if end > b.starts[line] && b.text.byte(end - 1) == 13 { end - 1 } else { end }
+    if end > b.starts[line] && b.text().byte(end - 1) == 13 { end - 1 } else { end }
 }
 
 /// The line that contains byte `at`.
@@ -64,7 +195,7 @@ pub fn Buffer.col_of(b: Buffer, line: u64, at: u64) -> u64 {
     let stop = std.num.min(at, b.line_end(line))
     let col: u64 = 0
     while i < stop {
-        let (next, w) = step(b.text, i, stop, col)
+        let (next, w) = step(b.text(), i, stop, col)
         i = next
         col += w
     }
@@ -77,7 +208,7 @@ pub fn Buffer.byte_at(b: Buffer, line: u64, x: f32) -> u64 {
     let end = b.line_end(line)
     let col: u64 = 0
     while i < end {
-        let (next, w) = step(b.text, i, end, col)
+        let (next, w) = step(b.text(), i, end, col)
         if x < col.to_f32() + w.to_f32() / 2.0 { return i }
         i = next
         col += w
@@ -87,17 +218,17 @@ pub fn Buffer.byte_at(b: Buffer, line: u64, x: f32) -> u64 {
 
 /// The next or previous place the caret can stop. A line break counts as one stop.
 pub fn Buffer.right(b: Buffer, at: u64) -> u64 {
-    if at >= b.text.len() { return b.text.len() }
+    if at >= b.len() { return b.len() }
     let line = b.line_of(at)
     if at >= b.line_end(line) { return b.starts[line + 1] }
-    std.text.next_grapheme(b.text, at)
+    std.text.next_grapheme(b.text(), at)
 }
 
 pub fn Buffer.left(b: Buffer, at: u64) -> u64 {
     if at == 0 { return 0 }
     let line = b.line_of(at)
     if at == b.starts[line] { return b.line_end(line - 1) }
-    std.text.prev_grapheme(b.text, at)
+    std.text.prev_grapheme(b.text(), at)
 }
 
 /// The run of similar characters around `at`, for a double-click.
@@ -107,11 +238,34 @@ pub fn Buffer.word(b: Buffer, at: u64) -> (u64, u64) {
     let end = b.line_end(line)
     if start == end { return (start, end) }
     let lo = if at >= end { b.left(end) } else { at }
-    let kind = word_kind(b.text.byte(lo))
+    let kind = word_kind(b.text().byte(lo))
     let hi = lo
-    while hi < end && word_kind(b.text.byte(hi)) == kind { hi += 1 }
-    while lo > start && word_kind(b.text.byte(lo - 1)) == kind { lo -= 1 }
+    while hi < end && word_kind(b.text().byte(hi)) == kind { hi += 1 }
+    while lo > start && word_kind(b.text().byte(lo - 1)) == kind { lo -= 1 }
     (lo, hi)
+}
+
+/// Where Option+Right and Option+Left land: past any spaces, then past one run of characters.
+pub fn Buffer.word_right(b: Buffer, at: u64) -> u64 {
+    let end = b.line_end(b.line_of(at))
+    if at >= end { return b.right(at) }
+    let i = at
+    while i < end && word_kind(b.text().byte(i)) == 0 { i += 1 }
+    if i == end { return i }
+    let kind = word_kind(b.text().byte(i))
+    while i < end && word_kind(b.text().byte(i)) == kind { i += 1 }
+    i
+}
+
+pub fn Buffer.word_left(b: Buffer, at: u64) -> u64 {
+    let start = b.starts[b.line_of(at)]
+    if at == start { return b.left(at) }
+    let i = at
+    while i > start && word_kind(b.text().byte(i - 1)) == 0 { i -= 1 }
+    if i == start { return i }
+    let kind = word_kind(b.text().byte(i - 1))
+    while i > start && word_kind(b.text().byte(i - 1)) == kind { i -= 1 }
+    i
 }
 
 /// 0 space, 1 word, 2 punctuation. Every byte of a non-ASCII character counts as word.
@@ -132,7 +286,7 @@ pub fn Buffer.prepare(mut b: Buffer, line: u64) {
         let from = (b.marks.len() - 1) * CHECKPOINT_LINES
         let lexer = b.marks[b.marks.len() - 1]
         for i in from..from + CHECKPOINT_LINES {
-            syntax.lex_line(mut lexer, b.text[b.starts[i]..b.line_end(i)], mut spans)
+            syntax.lex_line(mut lexer, b.text()[b.starts[i]..b.line_end(i)], mut spans)
         }
         b.marks.push(lexer)
     }
@@ -146,7 +300,7 @@ pub fn Buffer.lexer_at(b: Buffer, line: u64) -> syntax.Lexer {
     lexer = b.marks[mark]
     let spans: Vec<syntax.Span> = []
     for i in mark * CHECKPOINT_LINES..line {
-        syntax.lex_line(mut lexer, b.text[b.starts[i]..b.line_end(i)], mut spans)
+        syntax.lex_line(mut lexer, b.text()[b.starts[i]..b.line_end(i)], mut spans)
     }
     lexer
 }

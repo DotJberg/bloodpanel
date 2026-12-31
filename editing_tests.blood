@@ -1,0 +1,180 @@
+namespace bloodpanel
+
+fn typed(mut s: App, text: str) {
+    let cmds = ui.Cmds.new<Msg>()
+    for i in 0..text.len() { on(mut s, .Type { text: text[i..i + 1].clone(), geo: GEO }, mut cmds) }
+}
+
+fn chord(mut s: App, ch: u32, shift: bool) { press(mut s, .Char { ch }, ui.Mods { cmd: true, shift }) }
+
+fn select(mut s: App, anchor: u64, caret: u64) { s.sel = ui.doc.Selection { anchor, caret } }
+
+test "typing undoes a word at a time" {
+    let s = App.open("a.txt", "")
+    typed(mut s, "one two")
+    assert s.buf.text() == "one two"
+    chord(mut s, 'z', false)
+    assert s.buf.text() == "one "
+    chord(mut s, 'z', false)
+    assert s.buf.text() == ""
+    assert !s.buf.dirty()
+    chord(mut s, 'z', true)
+    chord(mut s, 'z', true)
+    assert s.buf.text() == "one two"
+    assert s.sel.caret == 7
+}
+
+test "moving the caret starts a new undo step" {
+    let s = App.open("a.txt", "")
+    typed(mut s, "ab")
+    press(mut s, .Left, ui.Mods {})
+    press(mut s, .Right, ui.Mods {})
+    typed(mut s, "cd")
+    chord(mut s, 'z', false)
+    assert s.buf.text() == "ab"
+}
+
+test "undoing back to the saved version clears the unsaved mark" {
+    let s = App.open("a.txt", "x")
+    typed(mut s, "a")
+    s.buf.mark_saved()
+    assert !s.buf.dirty()
+    typed(mut s, "b")
+    assert s.buf.dirty()
+    chord(mut s, 'z', false)
+    assert !s.buf.dirty()
+    chord(mut s, 'z', false)
+    assert s.buf.dirty()
+    // A new edit here makes the saved version unreachable, even at the same number of steps.
+    typed(mut s, "c")
+    assert s.buf.dirty()
+}
+
+test "random edits match a plain string, and undo returns every version" (seed: u64, mut random: std.Tape) {
+    let pieces: Vec<str> = ["", "a", "\n", "é", "\r\n", "日本", "\t", "x\ny\nz", "👩‍💻"]
+    let b = Buffer.new("start\nof file\n", "rs")
+    let want = "start\nof file\n"
+    let versions: Vec<str> = [want.clone()]
+    for _ in 0..random.pick(25) {
+        let p = ui.doc.boundary(want, random.pick(want.len() + 1), .Before)
+        let q = ui.doc.boundary(want, random.pick(want.len() + 1), .Before)
+        let (lo, hi) = if p < q { (p, q) } else { (q, p) }
+        let text = pieces[random.pick(pieces.len())].clone()
+        let next = "${want[0..lo]}${text}${want[hi..want.len()]}"
+        let edited = b.edit(ui.doc.Selection { anchor: lo, caret: hi }, text, .Other)
+        assert edited.is_some() == (next != want)
+        if edited.is_some() { versions.push(next.clone()) }
+        want = move next
+        assert b.text() == want
+        // The line index has to equal one built from scratch.
+        assert b.starts == Buffer.new(want.clone(), "").starts
+    }
+    let i = versions.len()
+    while i > 1 {
+        i -= 1
+        assert b.text() == versions[i]
+        assert b.undo().is_some()
+    }
+    assert b.text() == versions[0]
+    assert b.starts == Buffer.new(versions[0].clone(), "").starts
+    i = 0
+    while i < versions.len() - 1 { i += 1; assert b.redo().is_some(); assert b.text() == versions[i] }
+    assert b.redo() is .None
+}
+
+test "colors stay right after editing above them" {
+    let text = ""
+    for _ in 0..600 { text.push("let x = 1\n") }
+    let b = Buffer.new(move text, "rs")
+    b.prepare(599)
+    let _ = b.edit(ui.doc.Selection {}, "/*", .Typing)
+    b.prepare(599)
+    assert !(b.lexer_at(590).state() is .Normal)
+}
+
+test "erasing by character, word and line" {
+    let s = App.open("a.txt", "one two  three")
+    select(mut s, 14, 14)
+    press(mut s, .Backspace, ui.Mods {})
+    assert s.buf.text() == "one two  thre"
+    press(mut s, .Backspace, ui.Mods { opt: true })
+    assert s.buf.text() == "one two  "
+    press(mut s, .Backspace, ui.Mods { opt: true })
+    assert s.buf.text() == "one "
+    press(mut s, .Backspace, ui.Mods { cmd: true })
+    assert s.buf.text() == ""
+    press(mut s, .Backspace, ui.Mods {})
+    press(mut s, .Delete, ui.Mods {})
+    assert s.buf.text() == ""
+}
+
+test "backspace removes a whole Windows line break or emoji" {
+    let s = App.open("a.txt", "a\r\nb👩‍💻")
+    select(mut s, s.buf.len(), s.buf.len())
+    press(mut s, .Backspace, ui.Mods {})
+    assert s.buf.text() == "a\r\nb"
+    press(mut s, .Left, ui.Mods {})
+    press(mut s, .Backspace, ui.Mods {})
+    assert s.buf.text() == "ab"
+}
+
+test "enter keeps indentation and the file's line breaks" {
+    let s = App.open("a.rs", "fn a() {\r\n  b()\r\n}")
+    assert s.buf.indent == "  "
+    select(mut s, 15, 15)
+    press(mut s, .Enter, ui.Mods {})
+    assert s.buf.text() == "fn a() {\r\n  b()\r\n  \r\n}"
+    s.paste("1\n2")
+    assert s.buf.text() == "fn a() {\r\n  b()\r\n  1\r\n2\r\n}"
+}
+
+test "tab indents one line, or every selected line, in one step" {
+    let s = App.open("a.txt", "a\n\nb\nc")
+    press(mut s, .Tab, ui.Mods {})
+    assert s.buf.text() == "    a\n\nb\nc"
+    // Ends at the start of "c", so "c" stays put. Empty lines don't gain spaces.
+    select(mut s, 0, 9)
+    press(mut s, .Tab, ui.Mods {})
+    assert s.buf.text() == "        a\n\n    b\nc"
+    press(mut s, .Tab, ui.Mods { shift: true })
+    assert s.buf.text() == "    a\n\nb\nc"
+    chord(mut s, 'z', false)
+    chord(mut s, 'z', false)
+    assert s.buf.text() == "    a\n\nb\nc"
+}
+
+test "copy and cut take the whole line when nothing is selected" {
+    let s = App.open("a.txt", "one\ntwo\nthree")
+    select(mut s, 5, 5)
+    chord(mut s, 'x', false)
+    let assert .Some(.Copy(text)) = s.todo
+    assert text == "two\n"
+    assert s.buf.text() == "one\nthree"
+}
+
+test "keys, text and accents reach the editor through the window" {
+    let s = App.open("a.txt", "")
+    feed(mut s, [
+        .Focus { id: EDITOR() }, .Commit { text: "h" }, .Key { key: .Space }, .Key { key: .Tab }
+        .Preedit { text: "´" }
+    ])
+    assert s.buf.text() == "h   "
+    assert s.composing == "´"
+    feed(mut s, [.Focus { id: EDITOR() }, .Commit { text: "é", composed: true }])
+    assert s.buf.text() == "h   é"
+    assert s.composing == ""
+}
+
+test "closing asks first only when something is unsaved" {
+    let s = App.open("a.txt", "")
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, .CloseAsked, mut cmds)
+    assert s.bar is .None
+    assert cmds.len() == 1
+    typed(mut s, "x")
+    on(mut s, .CloseAsked, mut cmds)
+    assert s.bar is .Closing
+    press(mut s, .Escape, ui.Mods {})
+    assert s.bar is .None
+    feed(mut s, [])
+}

@@ -1,0 +1,149 @@
+namespace bloodpanel
+
+/// Runs `body` with the path of a new file holding `text` with permissions `mode`, in its own temporary folder.
+fn with_file(text: [u8], mode: u32, body: |str| -> ()) needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
+    let dir = std.r#test.TempDir.with_prefix("bloodpanel")?
+    defer std.r#test.TempDir.close_quiet(move dir)
+    let path = "${std.sys.Fs.resolve(dir.path())?}/file.txt"
+    let file = std.sys.AtomicFile.create(path, mode)?
+    file.write_all(text) ?? ()
+    std.sys.AtomicFile.commit(move file)?
+    body(path)
+}
+
+fn edited(path: str) -> App needs { std.sys.Fs } {
+    let assert .Ok(s) = open(path)
+    let _ = s.buf.edit(ui.doc.Selection {}, "new ", .Typing)
+    move s
+}
+
+fn read(path: str) -> str needs { std.sys.Fs } { std.sys.Fs.read_text(path) ?? "<unreadable>" }
+
+test "saving writes the text and keeps permissions" {
+    provide { std.sys.Host, std.os.Libc } {
+        with_file("text\n", 0o755) { path =>
+            let s = edited(path)
+            s.save()
+            assert read(path) == "new text\n"
+            assert !s.buf.dirty()
+            assert s.bar is .None
+            let st: Option<std.sys.Stat> = try std.sys.Fs.stat(path)
+            let assert .Some(f) = st
+            assert f.mode & 0o777 == 0o755
+            // Our own save isn't mistaken for someone else's change.
+            s.check_disk()
+            assert s.bar is .None
+        }?
+    }
+}
+
+test "saving through a link keeps the link" {
+    provide { std.sys.Host, std.os.Libc } {
+        with_file("text", 0o644) { path =>
+            let link = "$path.link"
+            std.os.symlink(path, link) ?? ()
+            let s = edited(link)
+            s.save()
+            assert read(path) == "new text"
+            let st: Option<std.sys.Stat> = try std.sys.Fs.lstat(link)
+            let assert .Some(f) = st
+            assert f.kind is .Symlink
+        }?
+    }
+}
+
+test "saving reaches every name of a hard-linked file" {
+    provide { std.sys.Host, std.os.Libc } {
+        with_file("text", 0o644) { path =>
+            std.os.link(path, "$path.twin") ?? ()
+            let s = edited(path)
+            s.save()
+            assert read("$path.twin") == "new text"
+        }?
+    }
+}
+
+test "saving never overwrites a change made elsewhere" {
+    provide { std.sys.Host, std.os.Libc } {
+        with_file("text", 0o644) { path =>
+            let s = edited(path)
+            std.sys.Fs.write(path, std.bytes.of_str("from elsewhere")) ?? ()
+            s.save()
+            assert s.bar is .Changed
+            assert read(path) == "from elsewhere"
+            assert s.buf.text() == "new text"
+            // Loading the new version can be undone.
+            s.reload()
+            assert s.buf.text() == "from elsewhere"
+            assert !s.buf.dirty()
+            let _ = s.buf.undo()
+            assert s.buf.text() == "new text"
+            assert s.buf.dirty()
+        }?
+    }
+}
+
+test "a clean file follows the disk and keeps the caret with its text" {
+    provide { std.sys.Host, std.os.Libc } {
+        with_file("a\nb\nc", 0o644) { path =>
+            let assert .Ok(s) = open(path)
+            s.sel = ui.doc.Selection { anchor: 4, caret: 4 }
+            std.sys.Fs.write(path, std.bytes.of_str("a\nadded\nb\nc")) ?? ()
+            s.check_disk()
+            assert s.buf.text() == "a\nadded\nb\nc"
+            assert s.sel.caret == 10
+            assert !s.buf.dirty()
+        }?
+    }
+}
+
+test "a deleted file can be saved back" {
+    provide { std.sys.Host, std.os.Libc } {
+        with_file("text", 0o644) { path =>
+            let assert .Ok(s) = open(path)
+            std.sys.Fs.remove(path) ?? ()
+            s.check_disk()
+            assert s.bar is .Note(_)
+            assert s.buf.dirty()
+            s.save()
+            assert read(path) == "text"
+        }?
+    }
+}
+
+test "read-only and non-text files are left alone" {
+    provide { std.sys.Host, std.os.Libc } {
+        with_file("text", 0o444) { path =>
+            let s = edited(path)
+            s.closing = true
+            s.save()
+            assert s.bar is .Note(_)
+            assert !s.closing
+            assert s.buf.dirty()
+            assert read(path) == "text"
+        }?
+        with_file([65, 255, 66], 0o644) { path =>
+            let assert .Ok(s) = open(path)
+            s.paste("x")
+            assert !s.buf.dirty()
+            assert s.bar is .Note(_)
+            s.save()
+            let kept: Vec<u8> = std.sys.Fs.read(path) ?? []
+            assert kept == [65, 255, 66]
+        }?
+    }
+}
+
+test "a new file is created on save, and a missing folder is reported" {
+    provide { std.sys.Host, std.os.Libc } {
+        with_file("", 0o644) { path =>
+            let s = edited("$path.new")
+            s.save()
+            assert read("$path.new") == "new "
+            let t = edited("$path.d/none.txt")
+            t.save()
+            assert t.bar is .Note(_)
+            assert t.buf.dirty()
+        }?
+    }
+}

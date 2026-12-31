@@ -1,0 +1,326 @@
+/// What's open, and how it responds to the mouse, the keyboard and the disk. No I/O: anything
+/// that touches the outside world is left in `App.todo` for `disk.blood` to carry out.
+namespace bloodpanel
+
+pub const LINE_H: f32 = 20.0
+
+/// A question or message shown under the text.
+pub enum Bar {
+    None
+    Note(str)
+    /// Closing with unsaved edits.
+    Closing
+    /// The file changed on disk while there are unsaved edits here.
+    Changed
+}
+
+/// Work for the outside world.
+pub enum Todo {
+    Copy(str)
+    Paste
+    Save
+    CheckDisk
+    Reload
+    KeepMine
+}
+
+pub struct App {
+    pub path: str
+    pub name: str
+    pub buf: Buffer
+    /// The file as last read or written, to notice when something else changes it.
+    pub stamp: Option<Stamp> = .None
+    /// Why this file can't be edited, if it can't.
+    pub locked: Option<str> = .None
+    pub sel: ui.doc.Selection = ui.doc.Selection {}
+    /// Scroll position in points. f64 because f32 loses precision a few hundred thousand lines down.
+    pub top: f64 = 0.0
+    pub left: f64 = 0.0
+    /// Column that Up and Down try to return to.
+    priv goal: Option<u64> = .None
+    pub dragging: bool = false
+    /// Text an input method is still composing, such as an accent or Japanese.
+    pub composing: str = ""
+    pub bar: Bar = .None
+    pub todo: Option<Todo> = .None
+    /// Close the window once the save in progress succeeds.
+    pub closing: bool = false
+}
+
+/// Size of the text area and of one character, in points.
+@derive(Copy)
+pub struct Geo { pub w: f32, pub h: f32, pub cw: f32 }
+
+pub enum Msg {
+    Focus
+    Wheel { dx: f32, dy: f32, geo: Geo }
+    /// `at` is the nearest gap between characters, `on` the character under the pointer.
+    Press { at: u64, on: u64, extend: bool, clicks: u32 }
+    Drag { at: u64, geo: Geo }
+    Release
+    Key { key: ui.KeyIn, mods: ui.Mods, geo: Geo }
+    Type { text: str, geo: Geo }
+    Compose(str)
+    Tick
+    CloseAsked
+    /// Buttons in the bar.
+    SaveAndClose
+    CloseAnyway
+    Reload
+    KeepMine
+    Dismiss
+}
+
+pub fn App.open(path: str, move text: str) -> App {
+    App { path: path.clone(), name: std.path.file_name(path) ?? path.clone(), buf: Buffer.new(move text, language_of(path)) }
+}
+
+pub fn App.clamp(mut s: App, geo: Geo) {
+    let tall = s.buf.lines().to_f64() * LINE_H.to_f64() + LINE_H.to_f64() - geo.h.to_f64()
+    // ponytail: longest line in bytes, not columns, so sideways scrolling can overshoot non-ASCII text
+    let wide = (s.buf.longest + 8).to_f64() * geo.cw.to_f64() - geo.w.to_f64()
+    s.top = std.num.clamp(s.top, 0.0, std.num.max(tall, 0.0))
+    s.left = std.num.clamp(s.left, 0.0, std.num.max(wide, 0.0))
+    s.buf.prepare(std.num.min(first_line(s) + rows(geo), s.buf.lines() - 1))
+}
+
+pub fn first_line(s: App) -> u64 { std.num.min((s.top / LINE_H.to_f64()).to_u64(), s.buf.lines() - 1) }
+
+pub fn rows(geo: Geo) -> u64 { (geo.h / LINE_H).to_u64() + 2 }
+
+fn App.reveal(mut s: App, geo: Geo) {
+    let line = s.buf.line_of(s.sel.caret)
+    let y = line.to_f64() * LINE_H.to_f64()
+    if y < s.top { s.top = y }
+    if y + LINE_H.to_f64() > s.top + geo.h.to_f64() { s.top = y + LINE_H.to_f64() - geo.h.to_f64() }
+    let x = s.buf.col_of(line, s.sel.caret).to_f64() * geo.cw.to_f64()
+    let edge = geo.cw.to_f64() * 4.0
+    if x < s.left + edge { s.left = x - edge }
+    if x + edge > s.left + geo.w.to_f64() { s.left = x + edge - geo.w.to_f64() }
+    s.clamp(geo)
+}
+
+fn App.move_to(mut s: App, at: u64, extend: bool) {
+    s.buf.end_step()
+    s.sel.caret = at
+    if !extend { s.sel.anchor = at }
+}
+
+/// Moves the caret by `count` lines, up when negative.
+fn App.move_rows(mut s: App, count: i64, extend: bool) {
+    let up = count < 0
+    let line = s.buf.line_of(s.sel.caret)
+    let col = s.goal ?? s.buf.col_of(line, s.sel.caret)
+    let last = s.buf.lines() - 1
+    if up && line == 0 {
+        s.move_to(0, extend)
+    } else if !up && line == last {
+        s.move_to(s.buf.len(), extend)
+    } else {
+        let to = if up { line.saturating_sub((-count).to_u64()) } else { std.num.min(line + count.to_u64(), last) }
+        s.move_to(s.buf.byte_at(to, col.to_f32()), extend)
+    }
+    s.goal = .Some(col)
+}
+
+/// Replaces the selection, or `sel` when given, unless the file is locked.
+fn App.edit(mut s: App, sel: ui.doc.Selection, text: str, kind: Kind) {
+    if s.locked is .Some(why) { s.bar = .Note(why.clone()); return }
+    if s.buf.edit(sel, text, kind) is .Some(at) { s.sel = ui.doc.Selection { anchor: at, caret: at } }
+}
+
+/// Replaces whatever is selected.
+fn App.put(mut s: App, text: str, kind: Kind) {
+    let sel = s.sel
+    s.edit(sel, text, kind)
+}
+
+/// Deletes the selection, or everything between the caret and `to`.
+fn App.erase(mut s: App, to: u64) {
+    let from = s.sel.caret
+    if s.sel.is_empty() { s.edit(ui.doc.Selection { anchor: from, caret: to }, "", .Erasing) }
+    else { s.put("", .Other) }
+}
+
+/// Inserts text from outside, using this file's own line breaks.
+pub fn App.paste(mut s: App, text: str) {
+    let clean = text.replace("\r\n", "\n").replace("\r", "\n").replace("\n", s.buf.eol)
+    s.put(clean, .Other)
+}
+
+/// Starts a new line at the same indentation.
+fn App.enter(mut s: App) {
+    let from = s.buf.starts[s.buf.line_of(s.sel.start())]
+    let to = from
+    while to < s.sel.start() && (s.buf.text().byte(to) == 32 || s.buf.text().byte(to) == 9) { to += 1 }
+    let text = "${s.buf.eol}${s.buf.text()[from..to]}"
+    s.put(text, .Other)
+}
+
+/// The lines the selection touches. A selection that stops at the start of a line leaves it out.
+fn App.touched(s: App) -> (u64, u64) {
+    let first = s.buf.line_of(s.sel.start())
+    let last = s.buf.line_of(s.sel.end())
+    if last > first && s.sel.end() == s.buf.starts[last] { (first, last - 1) } else { (first, last) }
+}
+
+/// Moves whole lines in or out by one level, as a single undo step.
+fn App.shift_lines(mut s: App, out: bool) {
+    let (first, last) = s.touched()
+    let from = s.buf.starts[first]
+    let end = s.buf.line_end(last)
+    let text = ""
+    for line in first..=last {
+        let start = s.buf.starts[line]
+        let stop = if line == last { end } else { s.buf.starts[line + 1] }
+        if out {
+            let cut: u64 = 0
+            if start < stop && s.buf.text().byte(start) == 9 { cut = 1 }
+            else { while cut < s.buf.indent.len() && start + cut < stop && s.buf.text().byte(start + cut) == 32 { cut += 1 } }
+            text.push(s.buf.text()[start + cut..stop])
+        } else {
+            if s.buf.line_end(line) > start { text.push(s.buf.indent) }
+            text.push(s.buf.text()[start..stop])
+        }
+    }
+    let size = text.len()
+    let caret = s.sel.is_empty()
+    let to_end = end.saturating_sub(s.sel.end())
+    s.edit(ui.doc.Selection { anchor: from, caret: end }, text, .Other)
+    if s.locked is .None {
+        if caret { let at = std.num.max(from + size - std.num.min(to_end, size), from); s.sel = ui.doc.Selection { anchor: at, caret: at } }
+        else { s.sel = ui.doc.Selection { anchor: from, caret: from + size } }
+    }
+}
+
+fn App.tab(mut s: App, out: bool) {
+    let (first, last) = s.touched()
+    if out || first != last { s.shift_lines(out); return }
+    if s.buf.indent == "\t" { s.put("\t", .Typing); return }
+    // Fill up to the next level, so columns line up.
+    let size = s.buf.indent.len()
+    let col = s.buf.col_of(first, s.sel.start())
+    s.put(std.text.repeat(" ", size - col % size), .Typing)
+}
+
+/// The selection, or the caret's whole line when nothing is selected.
+fn App.grab(s: App) -> ui.doc.Selection {
+    if !s.sel.is_empty() { return s.sel }
+    let line = s.buf.line_of(s.sel.caret)
+    ui.doc.Selection { anchor: s.buf.starts[line], caret: if line + 1 < s.buf.lines() { s.buf.starts[line + 1] } else { s.buf.len() } }
+}
+
+fn App.shortcut(mut s: App, ch: u32, shift: bool) {
+    match ch {
+        'a' | 'A' => { s.buf.end_step(); s.sel = ui.doc.Selection { anchor: 0, caret: s.buf.len() } }
+        'c' | 'C' => {
+            let part = s.grab()
+            if !part.is_empty() { s.todo = .Some(.Copy(s.buf.text()[part.start()..part.end()].clone())) }
+        }
+        'x' | 'X' => {
+            let part = s.grab()
+            if !part.is_empty() {
+                s.todo = .Some(.Copy(s.buf.text()[part.start()..part.end()].clone()))
+                s.edit(part, "", .Other)
+            }
+        }
+        'v' | 'V' => s.todo = .Some(.Paste)
+        's' | 'S' => s.todo = .Some(.Save)
+        'z' | 'Z' => {
+            let at = if shift { s.buf.redo() } else { s.buf.undo() }
+            if at is .Some(c) { s.sel = ui.doc.Selection { anchor: c, caret: c } }
+        }
+        _ => ()
+    }
+}
+
+fn App.key(mut s: App, key: ui.KeyIn, mods: ui.Mods, geo: Geo) {
+    let shift = mods.shift
+    let at = s.sel.caret
+    let line = s.buf.line_of(at)
+    let page = std.num.max((geo.h / LINE_H).to_i64(), 2) - 1
+    let vertical = false
+    match key {
+        .Char { ch } => {
+            if !mods.cmd { return }
+            s.shortcut(ch, shift)
+            // Copying or selecting everything shouldn't scroll the page away.
+            if ch != 'z' && ch != 'Z' && ch != 'x' && ch != 'X' { return }
+        }
+        .Space => { if mods.cmd || mods.ctrl { return }; s.put(" ", .Typing) }
+        .Enter => s.enter()
+        .Tab => s.tab(shift)
+        .Backspace => s.erase(if mods.cmd { s.buf.starts[line] } else if mods.opt { s.buf.word_left(at) } else { s.buf.left(at) })
+        .Delete => s.erase(if mods.cmd { s.buf.line_end(line) } else if mods.opt { s.buf.word_right(at) } else { s.buf.right(at) })
+        .Escape => {
+            if s.bar is .None { s.move_to(at, false) } else { s.bar = .None; s.closing = false }
+        }
+        .Up => { if mods.cmd { s.move_to(0, shift) } else { vertical = true; s.move_rows(-1, shift) } }
+        .Down => { if mods.cmd { s.move_to(s.buf.len(), shift) } else { vertical = true; s.move_rows(1, shift) } }
+        .PageUp => { vertical = true; s.move_rows(-page, shift) }
+        .PageDown => { vertical = true; s.move_rows(page, shift) }
+        .Left => {
+            if mods.cmd { s.move_to(s.buf.starts[line], shift) }
+            else if mods.opt { s.move_to(s.buf.word_left(at), shift) }
+            else if !shift && !s.sel.is_empty() { s.move_to(s.sel.start(), false) }
+            else { s.move_to(s.buf.left(at), shift) }
+        }
+        .Right => {
+            if mods.cmd { s.move_to(s.buf.line_end(line), shift) }
+            else if mods.opt { s.move_to(s.buf.word_right(at), shift) }
+            else if !shift && !s.sel.is_empty() { s.move_to(s.sel.end(), false) }
+            else { s.move_to(s.buf.right(at), shift) }
+        }
+        .Home => s.move_to(s.buf.starts[line], shift)
+        .End => s.move_to(s.buf.line_end(line), shift)
+        _ => return
+    }
+    if !vertical { s.goal = .None }
+    s.reveal(geo)
+}
+
+pub fn on(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    match msg {
+        .Focus => cmds.focus(EDITOR())
+        .Wheel { dx, dy, geo } => {
+            s.top += dy.to_f64()
+            s.left += dx.to_f64()
+            s.clamp(geo)
+        }
+        .Press { at, on, extend, clicks } => {
+            s.goal = .None
+            s.dragging = true
+            if clicks == 2 {
+                let (lo, hi) = s.buf.word(on)
+                s.sel = ui.doc.Selection { anchor: lo, caret: hi }
+            } else if clicks >= 3 {
+                let line = s.buf.line_of(at)
+                let hi = if line + 1 < s.buf.lines() { s.buf.starts[line + 1] } else { s.buf.len() }
+                s.sel = ui.doc.Selection { anchor: s.buf.starts[line], caret: hi }
+            } else {
+                s.move_to(at, extend)
+            }
+            s.buf.end_step()
+        }
+        // ponytail: scrolls past the edge only while the mouse moves, add a timer if holding still matters
+        .Drag { at, geo } => { s.move_to(at, true); s.reveal(geo) }
+        .Release => s.dragging = false
+        .Key { key, mods, geo } => s.key(key, mods, geo)
+        .Type { text, geo } => {
+            s.composing = ""
+            s.goal = .None
+            s.put(text, .Typing)
+            s.reveal(geo)
+        }
+        .Compose(text) => s.composing = text.clone()
+        .Tick => { if s.bar is .None || s.bar is .Note(_) { s.todo = .Some(.CheckDisk) } }
+        .CloseAsked => {
+            if s.buf.dirty() { s.bar = .Closing; cmds.focus(BAR().child("save")) } else { cmds.quit() }
+        }
+        .SaveAndClose => { s.closing = true; s.bar = .None; s.todo = .Some(.Save); cmds.focus(EDITOR()) }
+        .CloseAnyway => cmds.quit()
+        .Reload => { s.bar = .None; s.todo = .Some(.Reload); cmds.focus(EDITOR()) }
+        .KeepMine => { s.bar = .None; s.todo = .Some(.KeepMine); cmds.focus(EDITOR()) }
+        .Dismiss => { s.bar = .None; s.closing = false; cmds.focus(EDITOR()) }
+    }
+}

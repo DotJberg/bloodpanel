@@ -1,0 +1,120 @@
+/// Reading, watching and saving the file. This is the only place that writes to disk.
+namespace bloodpanel
+
+/// Enough about a file to tell that something changed it.
+@derive(Copy, Eq)
+pub struct Stamp { priv modified: i64, priv changed: i64, priv len: u64, priv inode: u64 }
+
+pub struct Loaded { pub text: str, pub locked: Option<str>, pub stamp: Option<Stamp> }
+
+fn stamp_of(path: str) -> Option<Stamp> needs { std.sys.Fs } {
+    let st: Option<std.sys.Stat> = try std.sys.Fs.stat(path)
+    if st is .Some(f) { .Some(Stamp { modified: f.modified.ns, changed: f.changed.ns, len: f.len, inode: f.inode }) } else { .None }
+}
+
+/// Reads a file. A path that doesn't exist yet opens empty, and saving creates it.
+pub fn load(path: str) -> Result<Loaded, str> needs { std.sys.Fs } {
+    // Taken before reading, so a change that lands in between shows up at the next check.
+    let stamp = stamp_of(path)
+    match try std.sys.Fs.read(path) {
+        .Ok(bytes) => {
+            let locked: Option<str> = match try std.bytes.validate_utf8(bytes) {
+                .Ok(_) => .None
+                .Err(_) => .Some("This file isn't UTF-8 text, so it's read-only here.")
+            }
+            // Every file opens: bytes that aren't text show as replacement characters.
+            .Ok(Loaded { text: bytes.into_str_lossy(), locked: move locked, stamp })
+        }
+        .Err(e) => match e.kind {
+            .NotFound => .Ok(Loaded { text: "", locked: .None, stamp: .None })
+            .IsDir => .Err("$path is a folder, and BloodPanel can't open folders yet")
+            .Denied | .NotPermitted => .Err("you don't have permission to read $path")
+            _ => .Err("can't read $path")
+        }
+    }
+}
+
+pub fn open(path: str) -> Result<App, str> needs { std.sys.Fs } {
+    let file = load(path)?
+    let s = App.open(path, move file.text)
+    s.locked = move file.locked
+    s.stamp = file.stamp
+    .Ok(move s)
+}
+
+/// Replaces the file in one step, so a crash leaves either the old version or the new one.
+fn write(path: str, text: str) -> Result<(), str> needs { std.sys.Fs, std.os.Libc } {
+    let found: Option<std.sys.Stat> = try std.sys.Fs.stat(path)
+    let .Some(st) = found else {
+        return match try std.sys.Fs.write_atomic(path, text) { .Ok(_) => .Ok(()), .Err(_) => .Err("the folder doesn't exist or can't be written to") }
+    }
+    // Replacing a file only needs access to its folder, so check the file's own permission too.
+    if st.mode != 0 && st.mode & 0o200 == 0 { return .Err("the file is read-only") }
+    // Write through a symlink to the file it points at, instead of replacing the link.
+    let real: str = std.sys.Fs.resolve(path) ?? return .Err("can't find where the link points")
+    // A file with several hard links has to be written in place, or the other names keep old text.
+    if st.nlink > 1 {
+        return match try write_in_place(real, text) { .Ok(_) => .Ok(()), .Err(_) => .Err("the file can't be written to") }
+    }
+    match try std.os.save_atomic(real, text) { .Ok(_) => .Ok(()), .Err(_) => .Err("the file or its folder can't be written to") }
+}
+
+fn write_in_place(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .WriteOnly)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.write_all(fd, text)?
+    std.sys.Fs.truncate(fd, text.len())?
+}
+
+fn App.save(mut s: App) needs { std.sys.Fs, std.os.Libc } {
+    if s.locked is .Some(why) { s.bar = .Note(why.clone()); s.closing = false; return }
+    if stamp_of(s.path) != s.stamp {
+        s.closing = false
+        if s.buf.dirty() { s.bar = .Changed } else { s.reload() }
+        return
+    }
+    match write(s.path, s.buf.text()) {
+        .Ok(_) => { s.stamp = stamp_of(s.path); s.buf.mark_saved(); s.bar = .None }
+        .Err(why) => { s.bar = .Note("Couldn't save ${s.name}: $why."); s.closing = false }
+    }
+}
+
+/// Takes the version on disk. Undo still brings back what was here before.
+fn App.reload(mut s: App) needs { std.sys.Fs } {
+    match load(s.path) {
+        .Ok(file) => {
+            if file.text != s.buf.text() { s.sel = s.buf.adopt(file.text, s.sel) }
+            s.stamp = file.stamp
+            s.locked = file.locked.clone()
+            s.buf.mark_saved()
+        }
+        .Err(why) => s.bar = .Note("Couldn't reload: $why.")
+    }
+}
+
+fn App.check_disk(mut s: App) needs { std.sys.Fs } {
+    let now = stamp_of(s.path)
+    if now == s.stamp { return }
+    if now is .None {
+        s.stamp = .None
+        s.buf.mark_unsaved()
+        s.bar = .Note("${s.name} was deleted or moved. Save to put it back.")
+    } else if s.buf.dirty() {
+        s.bar = .Changed
+    } else {
+        s.reload()
+    }
+}
+
+/// Carries out whatever the last message asked for.
+pub fn App.perform(mut s: App, mut cmds: ui.Cmds<Msg>, host: u64) needs { ui.WindowHost, std.sys.Fs, std.os.Libc } {
+    let .Some(todo) = std.mem.take(mut s.todo) else { return }
+    match todo {
+        .Copy(text) => { let _ = ui.engine.host_clipboard_write(host, text) }
+        .Paste => { if ui.engine.host_clipboard_read(host) is .Some(text) { s.paste(text) } }
+        .Save => { s.save(); if s.closing { cmds.quit() } }
+        .CheckDisk => s.check_disk()
+        .Reload => s.reload()
+        .KeepMine => { s.stamp = stamp_of(s.path); s.buf.mark_unsaved() }
+    }
+}

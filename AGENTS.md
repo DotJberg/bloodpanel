@@ -2,7 +2,7 @@
 
 A fast, lightweight, cross-platform text editor, built first for **reading** code and data, much of it written by AI agents. Written in [Blood](https://github.com/anomalyco/blood).
 
-Status: step 1 works: one file, in color, with scrolling, selection and copy. It can't edit yet. Update this file when a decision changes or a command starts working. Don't document commands that haven't been run.
+Status: steps 1 and 2 work: it opens one file, in color, and can edit, undo, save and follow changes on disk. Update this file when a decision changes or a command starts working. Don't document commands that haven't been run.
 
 ## Commands
 
@@ -14,13 +14,15 @@ blood build -o bloodpanel
 blood build bloodpanel.bench.main -o /tmp/bloodpanel-bench && /tmp/bloodpanel-bench FILE
 ```
 
-- `buffer.blood`: text, lines and columns, with no I/O. `main.blood`: window, input and drawing. `bench.blood`: timings.
-- Step 1 timings, from `bench.blood` on the owner's Apple silicon Mac, 1000 x 720 at 2x, three runs each. A 120 Hz frame allows 8.3 ms.
+- `buffer.blood`: text, undo, lines and columns. `app.blood`: state and what each key does. Neither does I/O.
+- `view.blood`: drawing and raw input. `disk.blood`: loading, saving, watching and the clipboard. `main.blood`: startup and the window. `bench.blood`: timings.
+- `app.blood` leaves outside work in `App.todo`, and `App.perform` carries it out straight after each message, so typing and pasting stay in order.
+- Timings from `bench.blood` on the owner's Apple silicon Mac, 1000 x 720 at 2x, three runs each. A 120 Hz frame allows 8.3 ms.
 
-| File | First frame | Scroll, 99th percentile | Jump to end |
-|---|---|---|---|
-| Rust, 102,000 lines, 7 MB | 24-42 ms | 2.5-2.9 ms | 32-44 ms |
-| JSONL, 20,000 lines, 86 MB | 74-82 ms | 3.2-3.3 ms | 2-3 ms |
+| File | First frame | Scroll, median | Scroll, 99th percentile | Typing at the top, median | Typing, 99th percentile |
+|---|---|---|---|---|---|
+| Rust, 102,000 lines, 7 MB | 39-49 ms | 1.9 ms | 2.3-9.1 ms | 2.1 ms | 3.1-4.7 ms |
+| JSONL, 20,000 lines, 86 MB | 76-83 ms | 2.3 ms | 2.9-3.5 ms | 6.2 ms | 7.9-12.8 ms |
 
 These are times inside the process, drawn offscreen, so they leave out process launch and the display.
 
@@ -33,7 +35,7 @@ These are times inside the process, drawn offscreen, so they leave out process l
 - Speed is the main feature: startup, scrolling and search. Measure before claiming a number, and record how it was measured.
 - Every text file opens. Unsupported languages show as plain text, never as an error.
 - Only write to a file when the user saves it. Never lose unsaved edits, and never silently overwrite a file that changed on disk. Never change Git state.
-- macOS on Apple silicon first, then Windows, then Linux. Blood's Windows support is experimental, so test there early. No mobile versions.
+- macOS on Apple silicon first, then Windows, then Linux. Blood's Windows support is experimental. No mobile versions. Build the features first, then settle the looks, then work on other platforms.
 - It is a standard desktop app, installed like VS Code: a normal download or a Homebrew cask, which also adds the `bloodpanel` command. Not in the Mac App Store.
 
 ## Build order
@@ -47,6 +49,8 @@ These are times inside the process, drawn offscreen, so they leave out process l
 
 Finish and check each step before starting the next.
 
+GitHub Actions minutes are limited. Until the first release, workflows may only have a manual trigger (`workflow_dispatch`), and nobody should start one.
+
 A `ui` text node has one color ([blood#12612](https://github.com/anomalyco/blood/issues/12612)), so `draw_code` places each colored piece with `View.paint_text`. Painted text has no selection, copy or screen reader support, so BloodPanel adds its own. Screen readers only get the visible text so far.
 
 ## Working in Blood
@@ -55,6 +59,7 @@ Blood is pre-alpha and changes often, so don't write it from memory.
 
 - Read Blood's own [guide](https://github.com/anomalyco/blood/tree/dev/docs/guide) and [agent skill](https://github.com/anomalyco/blood/tree/dev/skills/blood) first. `blood guide` has the same topics offline.
 - Run `blood pkg search` before writing a helper. Likely packages: `ui`, `ui.doc` (text and undo), `syntax`, `git`, `diff`, `watch`, `walk`, `csv`, `parquet` (alpha).
+- Saving: Blood's atomic writes replace symlinks and split hard links, and `Fs.write` does too. Use `write` in `disk.blood`, which handles both and keeps permissions.
 - Pin the compiler version, and upgrade it in its own commit.
 - Run `blood check` and `blood test` before calling work done.
 

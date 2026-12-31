@@ -1,0 +1,199 @@
+/// Draws the text and the bar, and turns raw input into messages.
+namespace bloodpanel
+
+pub const FONT_PT: f32 = 13.0
+const PAD: f32 = 12.0
+const BAR_H: f32 = 44.0
+/// Bytes lexed past the right edge, so a token cut off by the window still gets its real color.
+const LEX_MARGIN: u64 = 4096
+
+pub fn EDITOR() -> ui.Id { ui.key("root").child("editor") }
+pub fn BAR() -> ui.Id { ui.key("root").child("bar") }
+
+fn mono() -> ui.Font { ui.Font.sized(FONT_PT, ui.FACE_MONO) }
+
+fn rgb(hex: u32) -> ui.Color { ui.Color.from_rgb(hex, 1.0) }
+
+fn ink(tone: syntax.Tone) -> ui.Color {
+    rgb(match tone {
+        .Keyword => 0xF2727B
+        .StringLit | .Addition => 0xA9CC8F
+        .Number | .Constant => 0xE6B673
+        .Comment => 0x918A85
+        .Type => 0x7FC8CC
+        .Function | .Info => 0x93B7F2
+        .Property | .Parameter => 0xD7A9D0
+        .Deletion => 0xF08A7E
+        .Operator | .Punctuation => 0xB8B0AA
+        .Plain | .Space | .Variable => 0xF4EFEA
+    })
+}
+
+pub fn gutter_w(s: App, cw: f32) -> f32 { std.num.max("${s.buf.lines()}".len(), 3).to_f32() * cw + PAD * 2.0 }
+
+/// The space left for text in a window of `w` by `h`.
+pub fn text_area(s: App, w: f32, h: f32, cw: f32) -> Geo {
+    let bar = if s.bar is .None { 0.0 } else { BAR_H }
+    Geo { w: std.num.max(w - gutter_w(s, cw), 1.0), h: std.num.max(h - bar, LINE_H), cw }
+}
+
+/// Where the caret is in the window, so input methods can put their own popup next to it.
+pub fn caret_rect(s: App, w: f32, h: f32, cw: f32) -> ui.Rect {
+    let line = s.buf.line_of(s.sel.caret)
+    ui.Rect.new(
+        gutter_w(s, cw) + s.buf.col_of(line, s.sel.caret).to_f32() * cw - s.left.to_f32(),
+        std.num.clamp((line.to_f64() * LINE_H.to_f64() - s.top).to_f32(), 0.0, h), 2.0, LINE_H)
+}
+
+pub fn draw(s: App, mut v: ui.View<Msg>) {
+    let font = mono()
+    let cw = std.num.max(v.measure_text("0000000000", font) / 10.0, 1.0)
+    let gutter = gutter_w(s, cw)
+    let geo = text_area(s, v.width(), v.height(), cw)
+    let first = first_line(s)
+    let end = std.num.min(first + rows(geo), s.buf.lines())
+    let shift = (s.top - first.to_f64() * LINE_H.to_f64()).to_f32()
+    let caret_line = s.buf.line_of(s.sel.caret)
+
+    let back = v.style(ui.Style { bg: .Some(rgb(0x0F0E10)) })
+    let clip = v.style(ui.Style { clip_children: true })
+    v.col("root", ui.Box { h: .Fill, style: back }) { mut v =>
+        v.row("editor", ui.Box { h: .Fixed(geo.h) }) { mut v =>
+            v.col("gutter", ui.Box { w: .Fixed(gutter), h: .Fill }) { mut v =>
+                for line in first..end {
+                    let _ = v.paint_text("${line + 1}", ui.PaintText {
+                        at: ui.Rect.new(0.0, (line - first).to_f32() * LINE_H - shift, gutter - PAD, LINE_H)
+                        color: if line == caret_line { rgb(0xF4EFEA) } else { rgb(0x7D7672) }
+                        font: ui.Font.aligned(FONT_PT, ui.FACE_MONO, .Right)
+                    })
+                }
+            }
+            v.col("clip", ui.Box { h: .Fill, style: clip }) { mut v =>
+                v.col("code", ui.Box { h: .Fill }) { mut v =>
+                    draw_code(s, mut v, geo, first, end, shift)
+                }
+            }
+        }
+        v.on_input { move ev =>
+            let x = (ev.x - gutter + s.left.to_f32()) / cw
+            let y = std.num.max(ev.y.to_f64() + s.top, 0.0)
+            let line = std.num.min((y / LINE_H.to_f64()).to_u64(), s.buf.lines() - 1)
+            match ev.kind {
+                .Down { button: .Left, clicks } => .Send(.Press {
+                    at: s.buf.byte_at(line, x), on: s.buf.byte_at(line, x - 0.5), extend: ev.mods.shift, clicks
+                })
+                .Move if s.dragging => .Send(.Drag { at: s.buf.byte_at(line, x), geo })
+                .Up { .. } | .Cancel => .Send(.Release)
+                .Wheel { dx, dy, precise } => {
+                    let k: f32 = if precise { 1.0 } else { LINE_H * 3.0 }
+                    .Send(.Wheel { dx: dx * k, dy: dy * k, geo })
+                }
+                .Key { key, .. } => .Send(.Key { key, mods: ev.mods, geo })
+                .Text { text } => .Send(.Type { text: text.clone(), geo })
+                .Composing { text, .. } => .Send(.Compose(text.clone()))
+                _ => .Pass
+            }
+        }
+        if !(s.bar is .None) { draw_bar(s, mut v) }
+    }
+}
+
+fn draw_bar(s: App, mut v: ui.View<Msg>) {
+    let look = v.style(ui.Style { bg: .Some(rgb(0x2A2224)), pad: ui.Insets.xy(PAD, 0.0) })
+    let words = v.style(ui.Style { color: .Some(rgb(0xF4EFEA)) })
+    let main = ui.kit.ButtonStyle { kind: .Primary, size: .Sm }
+    let other = ui.kit.ButtonStyle { size: .Sm }
+    v.row("bar", ui.Box { h: .Fixed(BAR_H), align: .Center, gap: 8.0, style: look }) { mut v =>
+        let say = match s.bar {
+            .None => ""
+            .Note(text) => text.clone()
+            .Closing => "Save changes to ${s.name} before closing?"
+            .Changed => "${s.name} changed on disk, and you have unsaved edits."
+        }
+        v.text_box("say", say, .Fill, .Hug, words)
+        match s.bar {
+            .None => ()
+            .Note(_) => ui.kit.button(mut v, "ok", "OK", other, .Dark, .Dismiss)
+            .Closing => {
+                ui.kit.button(mut v, "cancel", "Cancel", other, .Dark, .Dismiss)
+                ui.kit.button(mut v, "discard", "Don't save", other, .Dark, .CloseAnyway)
+                ui.kit.button(mut v, "save", "Save", main, .Dark, .SaveAndClose)
+            }
+            .Changed => {
+                ui.kit.button(mut v, "reload", "Load new version", other, .Dark, .Reload)
+                ui.kit.button(mut v, "keep", "Keep my edits", main, .Dark, .KeepMine)
+            }
+        }
+    }
+    v.key(.Escape, ui.Mods {}, .Dismiss)
+}
+
+fn draw_code(s: App, mut v: ui.View<Msg>, geo: Geo, first: u64, end: u64, shift: f32) {
+    let b = s.buf
+    let lo = s.sel.start()
+    let hi = s.sel.end()
+    let left = s.left.to_f32()
+    let right = (left + geo.w) / geo.cw + 1.0
+    let lexer = b.lexer_at(first)
+    let stateless = lexer.language is .Json || lexer.language is .Plain
+    let spans: Vec<syntax.Span> = []
+    for line in first..end {
+        let y = (line - first).to_f32() * LINE_H - shift
+        let start = b.starts[line]
+        let stop = b.line_end(line)
+        if lo < hi && lo <= stop && hi > start {
+            let x0 = b.col_of(line, std.num.max(lo, start)).to_f32() * geo.cw
+            // A selected line break shows as half a column.
+            let x1 = b.col_of(line, std.num.min(hi, stop)).to_f32() * geo.cw + if hi > stop { geo.cw / 2.0 } else { 0.0 }
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x0 - left, y, x1 - x0, LINE_H), fill: rgb(0x5A2A30) })
+        }
+        if s.sel.caret >= start && s.sel.caret <= stop {
+            let x = b.col_of(line, s.sel.caret).to_f32() * geo.cw - left
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y + 2.0, 2.0, LINE_H - 4.0), fill: rgb(0xE0222F) })
+        }
+        let edge = b.byte_at(line, right)
+        // While an accent or a Japanese word is being composed, the rest of the line makes room for it.
+        let split = s.composing.len() > 0 && line == b.line_of(s.sel.caret)
+        let seen = if split { std.num.min(edge, s.sel.caret) } else { edge }
+        // Some data files are one enormous line, so only lex what shows when the language allows it.
+        let lexed = if stateless { b.text().floor_char_boundary(std.num.min(edge + LEX_MARGIN, stop)) } else { stop }
+        syntax.lex_line(mut lexer, b.text()[start..lexed], mut spans)
+        let col: u64 = 0
+        for span in spans {
+            if start + span.start >= seen { break }
+            col = draw_span(b.text(), mut v, start + span.start, std.num.min(start + span.end, seen), col, y, left, geo.cw, ink(span.tone))
+        }
+        if split {
+            col = draw_span(s.composing, mut v, 0, s.composing.len(), col, y, left, geo.cw, rgb(0xE6B673))
+            let _ = draw_span(b.text(), mut v, s.sel.caret, stop, col, y, left, geo.cw, ink(.Plain))
+        }
+    }
+    let shown = b.text()[b.starts[first]..b.line_end(end - 1)]
+    v.describe(if s.locked is .None { 0 } else { ui.READ_ONLY }, shown[0..shown.floor_char_boundary(std.num.min(shown.len(), LEX_MARGIN))])
+}
+
+/// Paints one color. Runs of ASCII go out whole, anything else is placed on its own column so a
+/// fallback font can't push the rest of the line out of place. Returns the next column.
+fn draw_span(text: str, mut v: ui.View<Msg>, from: u64, end: u64, at_col: u64, y: f32, left: f32, cw: f32, color: ui.Color) -> u64 {
+    let i = from
+    let col = at_col
+    while i < end {
+        let run = i
+        let run_col = col
+        while i < end && text.byte(i) > 32 && text.byte(i) < 127 { i += 1; col += 1 }
+        if i == run {
+            let (next, w) = step(text, i, end, col)
+            i = next
+            col += w
+            if text.byte(run) < 128 && next == run + 1 { continue }
+        }
+        if col.to_f32() * cw < left { continue }
+        let _ = v.paint_text(text[run..i], ui.PaintText {
+            at: ui.Rect.new(run_col.to_f32() * cw - left, y, (col - run_col).to_f32() * cw + cw, LINE_H)
+            color
+            font: mono()
+        })
+    }
+    col
+}
+

@@ -35,9 +35,9 @@ test "tabs, wide characters and emoji keep their columns" {
     assert b.col_of(0, 2) == 4
     assert b.col_of(0, 3) == 5
     assert b.col_of(0, 6) == 7
-    assert b.col_of(0, b.text.len()) == 11
+    assert b.col_of(0, b.len()) == 11
     assert b.byte_at(0, 4.2) == 2
-    assert b.byte_at(0, 99.0) == b.text.len()
+    assert b.byte_at(0, 99.0) == b.len()
     // A tab reaches the next stop whatever follows it.
     assert Buffer.new("a\té", "").col_of(0, 4) == 5
     assert b.right(3) == 6
@@ -51,7 +51,7 @@ test "caret stops map to a column and back" (seed: u64, mut random: std.Tape) {
     let b = Buffer.new(move text, "")
     let at: u64 = 0
     assert b.left(at) == 0
-    while at < b.text.len() {
+    while at < b.len() {
         let line = b.line_of(at)
         assert b.byte_at(line, b.col_of(line, at).to_f32()) == at
         let next = b.right(at)
@@ -71,10 +71,10 @@ test "a jump into a long file colors lines the same as reading from the top" {
     let got: Vec<syntax.Span> = []
     assert b.lines() == 1001
     for i in 0..900 {
-        syntax.lex_line(mut lexer, b.text[b.starts[i]..b.line_end(i)], mut want)
+        syntax.lex_line(mut lexer, b.text()[b.starts[i]..b.line_end(i)], mut want)
         if i % 100 == 77 {
             let jumped = b.lexer_at(i)
-            syntax.lex_line(mut jumped, b.text[b.starts[i]..b.line_end(i)], mut got)
+            syntax.lex_line(mut jumped, b.text()[b.starts[i]..b.line_end(i)], mut got)
             assert got == want
         }
     }
@@ -92,8 +92,9 @@ test "clicking, dragging and copying" {
     feed(mut s, [.Down { x: 799.0, y: 5.0 }, .Move { x: 799.0, y: 25.0 }, .Up { x: 799.0, y: 25.0 }])
     assert s.sel.anchor == 11
     assert s.sel.caret == 23
-    feed(mut s, [.Focus { id: ui.key("editor") }, .Key { key: .Char { ch: 'c' }, mods: ui.Mods { cmd: true } }])
-    assert s.copied == .Some("\nsecond line")
+    feed(mut s, [.Focus { id: EDITOR() }, .Key { key: .Char { ch: 'c' }, mods: ui.Mods { cmd: true } }])
+    let assert .Some(.Copy(text)) = s.todo
+    assert text == "\nsecond line"
     // After release, moving the mouse no longer selects.
     feed(mut s, [.Move { x: gutter, y: 5.0 }])
     assert s.sel.caret == 23
@@ -103,9 +104,9 @@ test "double-click picks a word and triple-click a line" {
     let s = App.open("a.txt", "one two_2, three\nnext")
     let cmds = ui.Cmds.new<Msg>()
     on(mut s, .Press { at: 6, on: 5, extend: false, clicks: 2 }, mut cmds)
-    assert s.buf.text[s.sel.start()..s.sel.end()] == "two_2"
+    assert s.buf.text()[s.sel.start()..s.sel.end()] == "two_2"
     on(mut s, .Press { at: 6, on: 5, extend: false, clicks: 3 }, mut cmds)
-    assert s.buf.text[s.sel.start()..s.sel.end()] == "one two_2, three\n"
+    assert s.buf.text()[s.sel.start()..s.sel.end()] == "one two_2, three\n"
 }
 
 test "keyboard moves and selects" {
@@ -119,7 +120,7 @@ test "keyboard moves and selects" {
     press(mut s, .Left, ui.Mods { shift: true })
     assert s.sel.start() == 21
     press(mut s, .Char { ch: 'a' }, ui.Mods { cmd: true })
-    assert s.sel.end() - s.sel.start() == s.buf.text.len()
+    assert s.sel.end() - s.sel.start() == s.buf.len()
     press(mut s, .Up, ui.Mods { cmd: true })
     assert s.sel == ui.doc.Selection {}
 }
@@ -142,6 +143,7 @@ test "empty, broken and one-line files all draw" {
     for text in ["", "\n", "\r\n", "\t\t", "a\u{0}b", std.text.from_utf8_lossy([255, 254, 65])] {
         let s = App.open("x.json", text.clone())
         feed(mut s, [.Down { x: 300.0, y: 300.0 }, .Up { x: 300.0, y: 300.0 }])
-        assert s.sel.caret <= s.buf.text.len()
+        assert !s.buf.dirty()
+        assert s.sel.caret <= s.buf.len()
     }
 }
