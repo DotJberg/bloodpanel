@@ -5,25 +5,26 @@
   <img src="assets/logo/wordmark-light.svg" alt="BloodPanel" width="520">
 </picture>
 
-**A fast, lightweight desktop app for reading code you didn't write.**
+**A fast, lightweight text editor for reading code you didn't write.**
 
 </div>
 
 > [!NOTE]
-> Nothing to install yet. The project is just getting started.
+> Nothing to install yet. So far it opens one file, in color, with selection and copy.
 
-AI agents write more of our code, so we spend less time typing it and more time checking it. Most editors are still built around typing. BloodPanel is being built for reading: open a project, see what changed, understand it, and get back to work.
+AI agents write more of our code, so we spend less time typing it and more time checking it. Most editors are still built around typing. BloodPanel is being built for reading first: open a project, see what changed, understand it, fix what needs fixing, and get back to work.
 
 ## Planned
 
 - Open a file or folder instantly, from the command line or another app
 - Syntax colors for common languages, and plain text for everything else
-- Start from what changed, with readable diffs
+- See Git changes in the file list, beside each line and as a diff
+- Edit and save when you need to
+- Read JSON, JSONL, CSV, TSV, YAML, Parquet and other data files comfortably, even large ones
 - One search box for files and text
-- Ask about a piece of code, or send a comment back to your agent
-- macOS first, then Linux and Windows
+- macOS first, then Windows and Linux
 
-It won't be a code editor, and it won't have extensions or a debugger.
+It won't have AI features, extensions or a debugger.
 
 ## Built with Blood
 

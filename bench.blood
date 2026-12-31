@@ -1,0 +1,53 @@
+/// Times opening, jumping and scrolling in one file, with real GPU frames drawn offscreen.
+///
+///     blood run bloodpanel.bench.main -- FILE
+namespace bloodpanel.bench
+
+const FRAMES: u64 = 600
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, ui.WindowHost } {
+        let args = std.os.args()
+        if args.len() != 1 { std.sys.Stdio.eprintln("usage: bench FILE"); return 2 }
+        let clock = std.time.Timer.start()
+        let text = match bloodpanel.load(args[0]) {
+            .Ok(t) => move t
+            .Err(why) => { std.sys.Stdio.eprintln(why); return 1 }
+        }
+        let s = bloodpanel.App.open(args[0], move text)
+        let opened = clock.elapsed_ns()
+        let sh = ui.Window.open(1000.0, 720.0, "bench", .Dark, .Headless { scale: .Retina2x })
+        defer sh.close()
+        if !sh.is_open() { return 2 }
+        let scene = ui.Scene.open<bloodpanel.Msg>(256, 1000.0, 720.0)
+        frame(mut scene, mut sh, s)
+        let first = clock.elapsed_ns()
+
+        let geo = bloodpanel.Geo { w: 900.0, h: 720.0, cw: 8.0 }
+        let cmds = ui.Cmds.new<bloodpanel.Msg>()
+        let times: Vec<u64> = []
+        for _ in 0..FRAMES {
+            let t = std.time.Timer.start()
+            bloodpanel.on(mut s, .Wheel { dx: 0.0, dy: 37.0, geo }, mut cmds)
+            scene.invalidate()
+            frame(mut scene, mut sh, s)
+            times.push(t.elapsed_ns())
+        }
+        let jump = std.time.Timer.start()
+        bloodpanel.on(mut s, .Key { key: .Down, mods: ui.Mods { cmd: true }, geo }, mut cmds)
+        scene.invalidate()
+        frame(mut scene, mut sh, s)
+        let jumped = jump.elapsed_ns()
+        times.sort()
+        std.sys.Stdio.eprintln("read and index ${us(opened)} us, first frame at ${us(first)} us, jump to end ${us(jumped)} us")
+        std.sys.Stdio.eprintln("scroll frame: median ${us(times[FRAMES / 2])} us, 99th percentile ${us(times[FRAMES * 99 / 100])} us, worst ${us(times[FRAMES - 1])} us")
+        0
+    }
+}
+
+fn us(ns: u64) -> u64 { ns / 1000 }
+
+fn frame(mut scene: ui.Scene<bloodpanel.Msg>, mut sh: ui.Window, s: bloodpanel.App) needs { ui.WindowHost } {
+    let kind = scene.step_host_with(s, mut sh, bloodpanel.draw)
+    let _ = sh.present_offscreen(mut scene, kind, false)
+}

@@ -1,0 +1,166 @@
+/// Text of one open file, and the maths between bytes, lines and screen columns. No I/O.
+namespace bloodpanel
+
+pub const TAB: u64 = 4
+priv const CHECKPOINT_LINES: u64 = 256
+
+pub struct Buffer {
+    pub text: str
+    /// Byte offset where each line starts. Never empty.
+    pub starts: Vec<u64>
+    /// Longest line in bytes, used to limit sideways scrolling.
+    pub longest: u64
+    /// Lexer state at the start of every 256th line, filled in as far as anyone has scrolled.
+    priv marks: Vec<syntax.Lexer>
+}
+
+pub fn Buffer.new(move text: str, language: str) -> Buffer {
+    let starts: Vec<u64> = [0]
+    let longest: u64 = 0
+    let bytes: [u8] = text
+    let from: u64 = 0
+    for i in 0..bytes.len() {
+        if bytes[i] == 10 {
+            longest = std.num.max(longest, i - from)
+            from = i + 1
+            starts.push(from)
+        }
+    }
+    longest = std.num.max(longest, bytes.len() - from)
+    Buffer { text: move text, starts: move starts, longest, marks: [syntax.start(language)] }
+}
+
+pub fn Buffer.lines(b: Buffer) -> u64 { b.starts.len() }
+
+/// End of a line's visible text, without its line break.
+pub fn Buffer.line_end(b: Buffer, line: u64) -> u64 {
+    if line + 1 >= b.starts.len() { return b.text.len() }
+    let end = b.starts[line + 1] - 1
+    if end > b.starts[line] && b.text.byte(end - 1) == 13 { end - 1 } else { end }
+}
+
+/// The line that contains byte `at`.
+pub fn Buffer.line_of(b: Buffer, at: u64) -> u64 {
+    let lo: u64 = 0
+    let hi = b.starts.len()
+    while hi - lo > 1 {
+        let mid = lo + (hi - lo) / 2
+        if b.starts[mid] <= at { lo = mid } else { hi = mid }
+    }
+    lo
+}
+
+/// The end of the character at `at`, and how many columns it covers when it starts at `col`.
+pub fn step(text: str, at: u64, end: u64, col: u64) -> (u64, u64) {
+    let c = text.byte(at)
+    if c == 9 { return (at + 1, TAB - col % TAB) }
+    if c < 128 && (at + 1 >= end || text.byte(at + 1) < 128) { return (at + 1, 1) }
+    let next = std.num.min(std.text.next_grapheme(text, at), end)
+    (next, std.num.max(std.text.str_width_range(text, at, next), 1))
+}
+
+pub fn Buffer.col_of(b: Buffer, line: u64, at: u64) -> u64 {
+    let i = b.starts[line]
+    let stop = std.num.min(at, b.line_end(line))
+    let col: u64 = 0
+    while i < stop {
+        let (next, w) = step(b.text, i, stop, col)
+        i = next
+        col += w
+    }
+    col
+}
+
+/// The character boundary nearest to column `x`, which may fall inside a wide character.
+pub fn Buffer.byte_at(b: Buffer, line: u64, x: f32) -> u64 {
+    let i = b.starts[line]
+    let end = b.line_end(line)
+    let col: u64 = 0
+    while i < end {
+        let (next, w) = step(b.text, i, end, col)
+        if x < col.to_f32() + w.to_f32() / 2.0 { return i }
+        i = next
+        col += w
+    }
+    end
+}
+
+/// The next or previous place the caret can stop. A line break counts as one stop.
+pub fn Buffer.right(b: Buffer, at: u64) -> u64 {
+    if at >= b.text.len() { return b.text.len() }
+    let line = b.line_of(at)
+    if at >= b.line_end(line) { return b.starts[line + 1] }
+    std.text.next_grapheme(b.text, at)
+}
+
+pub fn Buffer.left(b: Buffer, at: u64) -> u64 {
+    if at == 0 { return 0 }
+    let line = b.line_of(at)
+    if at == b.starts[line] { return b.line_end(line - 1) }
+    std.text.prev_grapheme(b.text, at)
+}
+
+/// The run of similar characters around `at`, for a double-click.
+pub fn Buffer.word(b: Buffer, at: u64) -> (u64, u64) {
+    let line = b.line_of(at)
+    let start = b.starts[line]
+    let end = b.line_end(line)
+    if start == end { return (start, end) }
+    let lo = if at >= end { b.left(end) } else { at }
+    let kind = word_kind(b.text.byte(lo))
+    let hi = lo
+    while hi < end && word_kind(b.text.byte(hi)) == kind { hi += 1 }
+    while lo > start && word_kind(b.text.byte(lo - 1)) == kind { lo -= 1 }
+    (lo, hi)
+}
+
+/// 0 space, 1 word, 2 punctuation. Every byte of a non-ASCII character counts as word.
+priv fn word_kind(c: u8) -> u8 {
+    if c == 32 || c == 9 { return 0 }
+    if c >= 128 || c == '_' || (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') { return 1 }
+    2
+}
+
+/// JSON and plain text never carry state across lines, so big data files skip this work.
+priv fn stateless(lang: syntax.Lang) -> bool { lang is .Json || lang is .Plain }
+
+/// Lex far enough that `lexer_at(line)` is cheap.
+pub fn Buffer.prepare(mut b: Buffer, line: u64) {
+    if stateless(b.marks[0].language) { return }
+    let spans: Vec<syntax.Span> = []
+    while b.marks.len() * CHECKPOINT_LINES <= line {
+        let from = (b.marks.len() - 1) * CHECKPOINT_LINES
+        let lexer = b.marks[b.marks.len() - 1]
+        for i in from..from + CHECKPOINT_LINES {
+            syntax.lex_line(mut lexer, b.text[b.starts[i]..b.line_end(i)], mut spans)
+        }
+        b.marks.push(lexer)
+    }
+}
+
+/// The lexer as it stands at the start of `line`.
+pub fn Buffer.lexer_at(b: Buffer, line: u64) -> syntax.Lexer {
+    let lexer = b.marks[0]
+    if stateless(lexer.language) { return lexer }
+    let mark = std.num.min(line / CHECKPOINT_LINES, b.marks.len() - 1)
+    lexer = b.marks[mark]
+    let spans: Vec<syntax.Span> = []
+    for i in mark * CHECKPOINT_LINES..line {
+        syntax.lex_line(mut lexer, b.text[b.starts[i]..b.line_end(i)], mut spans)
+    }
+    lexer
+}
+
+/// The name `syntax` knows a file by: its extension, except where they differ.
+pub fn language_of(path: str) -> str {
+    let name = std.text.ascii_lower_str(path)
+    let dot = name.len()
+    while dot > 0 && name.byte(dot - 1) != '.' && name.byte(dot - 1) != '/' { dot -= 1 }
+    if dot == 0 || name.byte(dot - 1) == '/' { return "" }
+    match name[dot..name.len()] {
+        "jsonl" | "ndjson" | "ipynb" | "geojson" => "json"
+        "pyi" => "py"
+        "go" | "java" | "rb" | "php" | "lua" | "zig" | "cs" | "scala" | "dart" | "ini" | "conf" => "generic"
+        ext => ext.clone()
+    }
+}

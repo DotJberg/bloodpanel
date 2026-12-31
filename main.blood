@@ -1,0 +1,337 @@
+/// BloodPanel: opens one file in a window, in color, with scrolling, selection and copy.
+namespace bloodpanel
+
+const LINE_H: f32 = 20.0
+const FONT_PT: f32 = 13.0
+const PAD: f32 = 12.0
+/// Bytes lexed past the right edge, so a token cut off by the window still gets its real color.
+const LEX_MARGIN: u64 = 4096
+
+pub struct App {
+    pub name: str
+    pub buf: Buffer
+    pub sel: ui.doc.Selection = ui.doc.Selection {}
+    /// Scroll position in points. f64 because f32 loses precision a few hundred thousand lines down.
+    pub top: f64 = 0.0
+    pub left: f64 = 0.0
+    /// Column that Up and Down try to return to.
+    priv goal: Option<u64> = .None
+    priv dragging: bool = false
+    /// Text waiting to go on the clipboard. The main loop owns the window, so it does the writing.
+    pub copied: Option<str> = .None
+}
+
+/// Size of the text area and of one character, in points.
+@derive(Copy)
+pub struct Geo { pub w: f32, pub h: f32, pub cw: f32 }
+
+@derive(Copy)
+pub enum Msg {
+    Ready
+    Wheel { dx: f32, dy: f32, geo: Geo }
+    /// `at` is the nearest gap between characters, `on` the character under the pointer.
+    Press { at: u64, on: u64, extend: bool, clicks: u32 }
+    Drag { at: u64, geo: Geo }
+    Release
+    Key { key: ui.KeyIn, mods: ui.Mods, geo: Geo }
+}
+
+pub fn App.open(name: str, move text: str) -> App {
+    let language = language_of(name)
+    App { name: name.clone(), buf: Buffer.new(move text, language) }
+}
+
+fn App.clamp(mut s: App, geo: Geo) {
+    let tall = s.buf.lines().to_f64() * LINE_H.to_f64() + LINE_H.to_f64() - geo.h.to_f64()
+    // ponytail: longest line in bytes, not columns, so sideways scrolling can overshoot non-ASCII text
+    let wide = (s.buf.longest + 8).to_f64() * geo.cw.to_f64() - geo.w.to_f64()
+    s.top = std.num.clamp(s.top, 0.0, std.num.max(tall, 0.0))
+    s.left = std.num.clamp(s.left, 0.0, std.num.max(wide, 0.0))
+    s.buf.prepare(std.num.min(first_line(s) + rows(geo), s.buf.lines() - 1))
+}
+
+fn first_line(s: App) -> u64 { std.num.min((s.top / LINE_H.to_f64()).to_u64(), s.buf.lines() - 1) }
+
+fn rows(geo: Geo) -> u64 { (geo.h / LINE_H).to_u64() + 2 }
+
+fn App.reveal(mut s: App, geo: Geo) {
+    let line = s.buf.line_of(s.sel.caret)
+    let y = line.to_f64() * LINE_H.to_f64()
+    if y < s.top { s.top = y }
+    if y + LINE_H.to_f64() > s.top + geo.h.to_f64() { s.top = y + LINE_H.to_f64() - geo.h.to_f64() }
+    let x = s.buf.col_of(line, s.sel.caret).to_f64() * geo.cw.to_f64()
+    let edge = geo.cw.to_f64() * 4.0
+    if x < s.left + edge { s.left = x - edge }
+    if x + edge > s.left + geo.w.to_f64() { s.left = x + edge - geo.w.to_f64() }
+    s.clamp(geo)
+}
+
+fn App.move_to(mut s: App, at: u64, extend: bool) {
+    s.sel.caret = at
+    if !extend { s.sel.anchor = at }
+}
+
+/// Moves the caret by `count` lines, up when negative.
+fn App.move_rows(mut s: App, count: i64, extend: bool) {
+    let up = count < 0
+    let line = s.buf.line_of(s.sel.caret)
+    let col = s.goal ?? s.buf.col_of(line, s.sel.caret)
+    let last = s.buf.lines() - 1
+    if up && line == 0 {
+        s.move_to(0, extend)
+    } else if !up && line == last {
+        s.move_to(s.buf.text.len(), extend)
+    } else {
+        let to = if up { line.saturating_sub((-count).to_u64()) } else { std.num.min(line + count.to_u64(), last) }
+        s.move_to(s.buf.byte_at(to, col.to_f32()), extend)
+    }
+    s.goal = .Some(col)
+}
+
+fn App.key(mut s: App, key: ui.KeyIn, mods: ui.Mods, geo: Geo) {
+    let shift = mods.shift
+    let at = s.sel.caret
+    let line = s.buf.line_of(at)
+    let page = std.num.max((geo.h / LINE_H).to_i64(), 2) - 1
+    let vertical = false
+    match key {
+        .Char { ch } => {
+            if !mods.cmd { return }
+            if ch == 'a' { s.sel = ui.doc.Selection { anchor: 0, caret: s.buf.text.len() } }
+            if ch == 'c' && !s.sel.is_empty() { s.copied = .Some(s.buf.text[s.sel.start()..s.sel.end()].clone()) }
+            return
+        }
+        .Up => { if mods.cmd { s.move_to(0, shift) } else { vertical = true; s.move_rows(-1, shift) } }
+        .Down => { if mods.cmd { s.move_to(s.buf.text.len(), shift) } else { vertical = true; s.move_rows(1, shift) } }
+        .PageUp => { vertical = true; s.move_rows(-page, shift) }
+        .PageDown => { vertical = true; s.move_rows(page, shift) }
+        .Left => {
+            if mods.cmd { s.move_to(s.buf.starts[line], shift) }
+            else if !shift && !s.sel.is_empty() { s.move_to(s.sel.start(), false) }
+            else { s.move_to(s.buf.left(at), shift) }
+        }
+        .Right => {
+            if mods.cmd { s.move_to(s.buf.line_end(line), shift) }
+            else if !shift && !s.sel.is_empty() { s.move_to(s.sel.end(), false) }
+            else { s.move_to(s.buf.right(at), shift) }
+        }
+        .Home => s.move_to(s.buf.starts[line], shift)
+        .End => s.move_to(s.buf.line_end(line), shift)
+        _ => return
+    }
+    if !vertical { s.goal = .None }
+    s.reveal(geo)
+}
+
+pub fn on(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    match msg {
+        .Ready => cmds.focus(ui.key("editor"))
+        .Wheel { dx, dy, geo } => {
+            s.top += dy.to_f64()
+            s.left += dx.to_f64()
+            s.clamp(geo)
+        }
+        .Press { at, on, extend, clicks } => {
+            s.goal = .None
+            s.dragging = true
+            if clicks == 2 {
+                let (lo, hi) = s.buf.word(on)
+                s.sel = ui.doc.Selection { anchor: lo, caret: hi }
+            } else if clicks >= 3 {
+                let line = s.buf.line_of(at)
+                let hi = if line + 1 < s.buf.lines() { s.buf.starts[line + 1] } else { s.buf.text.len() }
+                s.sel = ui.doc.Selection { anchor: s.buf.starts[line], caret: hi }
+            } else {
+                s.move_to(at, extend)
+            }
+        }
+        // ponytail: scrolls past the edge only while the mouse moves, add a timer if holding still matters
+        .Drag { at, geo } => { s.move_to(at, true); s.reveal(geo) }
+        .Release => s.dragging = false
+        .Key { key, mods, geo } => s.key(key, mods, geo)
+    }
+}
+
+fn mono() -> ui.Font { ui.Font.sized(FONT_PT, ui.FACE_MONO) }
+
+fn rgb(hex: u32) -> ui.Color { ui.Color.from_rgb(hex, 1.0) }
+
+fn ink(tone: syntax.Tone) -> ui.Color {
+    rgb(match tone {
+        .Keyword => 0xF2727B
+        .StringLit | .Addition => 0xA9CC8F
+        .Number | .Constant => 0xE6B673
+        .Comment => 0x918A85
+        .Type => 0x7FC8CC
+        .Function | .Info => 0x93B7F2
+        .Property | .Parameter => 0xD7A9D0
+        .Deletion => 0xF08A7E
+        .Operator | .Punctuation => 0xB8B0AA
+        .Plain | .Space | .Variable => 0xF4EFEA
+    })
+}
+
+pub fn draw(s: App, mut v: ui.View<Msg>) {
+    let font = mono()
+    let cw = std.num.max(v.measure_text("0000000000", font) / 10.0, 1.0)
+    let digits = std.num.max("${s.buf.lines()}".len(), 3)
+    let gutter = digits.to_f32() * cw + PAD * 2.0
+    let geo = Geo { w: std.num.max(v.width() - gutter, 1.0), h: v.height(), cw }
+    let first = first_line(s)
+    let end = std.num.min(first + rows(geo), s.buf.lines())
+    let shift = (s.top - first.to_f64() * LINE_H.to_f64()).to_f32()
+    let caret_line = s.buf.line_of(s.sel.caret)
+
+    let back = v.style(ui.Style { bg: .Some(rgb(0x0F0E10)) })
+    let clip = v.style(ui.Style { clip_children: true })
+    v.row("editor", ui.Box { h: .Fill, style: back }) { mut v =>
+        v.col("gutter", ui.Box { w: .Fixed(gutter), h: .Fill }) { mut v =>
+            for line in first..end {
+                let _ = v.paint_text("${line + 1}", ui.PaintText {
+                    at: ui.Rect.new(0.0, (line - first).to_f32() * LINE_H - shift, gutter - PAD, LINE_H)
+                    color: if line == caret_line { rgb(0xF4EFEA) } else { rgb(0x7D7672) }
+                    font: ui.Font.aligned(FONT_PT, ui.FACE_MONO, .Right)
+                })
+            }
+        }
+        v.col("clip", ui.Box { h: .Fill, style: clip }) { mut v =>
+            v.col("code", ui.Box { h: .Fill }) { mut v =>
+                draw_code(s, mut v, geo, first, end, shift)
+            }
+        }
+    }
+    v.on_input { move ev =>
+        let x = (ev.x - gutter + s.left.to_f32()) / cw
+        let y = std.num.max(ev.y.to_f64() + s.top, 0.0)
+        let line = std.num.min((y / LINE_H.to_f64()).to_u64(), s.buf.lines() - 1)
+        match ev.kind {
+            .Down { button: .Left, clicks } => .Send(.Press {
+                at: s.buf.byte_at(line, x), on: s.buf.byte_at(line, x - 0.5), extend: ev.mods.shift, clicks
+            })
+            .Move if s.dragging => .Send(.Drag { at: s.buf.byte_at(line, x), geo })
+            .Up { .. } | .Cancel => .Send(.Release)
+            .Wheel { dx, dy, precise } => {
+                let k: f32 = if precise { 1.0 } else { LINE_H * 3.0 }
+                .Send(.Wheel { dx: dx * k, dy: dy * k, geo })
+            }
+            .Key { key, .. } => if key is .Tab || key is .Escape { .Pass } else { .Send(.Key { key, mods: ev.mods, geo }) }
+            _ => .Pass
+        }
+    }
+}
+
+fn draw_code(s: App, mut v: ui.View<Msg>, geo: Geo, first: u64, end: u64, shift: f32) {
+    let b = s.buf
+    let lo = s.sel.start()
+    let hi = s.sel.end()
+    let left = s.left.to_f32()
+    let right = (left + geo.w) / geo.cw + 1.0
+    let lexer = b.lexer_at(first)
+    let stateless = lexer.language is .Json || lexer.language is .Plain
+    let spans: Vec<syntax.Span> = []
+    for line in first..end {
+        let y = (line - first).to_f32() * LINE_H - shift
+        let start = b.starts[line]
+        let stop = b.line_end(line)
+        if lo < hi && lo <= stop && hi > start {
+            let x0 = b.col_of(line, std.num.max(lo, start)).to_f32() * geo.cw
+            // A selected line break shows as half a column.
+            let x1 = b.col_of(line, std.num.min(hi, stop)).to_f32() * geo.cw + if hi > stop { geo.cw / 2.0 } else { 0.0 }
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x0 - left, y, x1 - x0, LINE_H), fill: rgb(0x5A2A30) })
+        }
+        if s.sel.caret >= start && s.sel.caret <= stop {
+            let x = b.col_of(line, s.sel.caret).to_f32() * geo.cw - left
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y + 2.0, 2.0, LINE_H - 4.0), fill: rgb(0xE0222F) })
+        }
+        let seen = b.byte_at(line, right)
+        // Some data files are one enormous line, so only lex what shows when the language allows it.
+        let lexed = if stateless { b.text.floor_char_boundary(std.num.min(seen + LEX_MARGIN, stop)) } else { stop }
+        syntax.lex_line(mut lexer, b.text[start..lexed], mut spans)
+        let col: u64 = 0
+        for span in spans {
+            if start + span.start >= seen { break }
+            col = draw_span(b.text, mut v, start + span.start, std.num.min(start + span.end, seen), col, y, left, geo.cw, ink(span.tone))
+        }
+    }
+    let shown = b.text[b.starts[first]..b.line_end(end - 1)]
+    v.describe(ui.READ_ONLY, shown[0..shown.floor_char_boundary(std.num.min(shown.len(), LEX_MARGIN))])
+}
+
+/// Paints one color. Runs of ASCII go out whole, anything else is placed on its own column so a
+/// fallback font can't push the rest of the line out of place. Returns the next column.
+fn draw_span(text: str, mut v: ui.View<Msg>, from: u64, end: u64, at_col: u64, y: f32, left: f32, cw: f32, color: ui.Color) -> u64 {
+    let i = from
+    let col = at_col
+    while i < end {
+        let run = i
+        let run_col = col
+        while i < end && text.byte(i) > 32 && text.byte(i) < 127 { i += 1; col += 1 }
+        if i == run {
+            let (next, w) = step(text, i, end, col)
+            i = next
+            col += w
+            if text.byte(run) < 128 && next == run + 1 { continue }
+        }
+        if col.to_f32() * cw < left { continue }
+        let _ = v.paint_text(text[run..i], ui.PaintText {
+            at: ui.Rect.new(run_col.to_f32() * cw - left, y, (col - run_col).to_f32() * cw + cw, LINE_H)
+            color
+            font: mono()
+        })
+    }
+    col
+}
+
+pub fn load(path: str) -> Result<str, str> needs { std.sys.Fs } {
+    let bytes = match try std.sys.Fs.read(path) {
+        .Ok(b) => move b
+        .Err(_) => return .Err("can't read $path")
+    }
+    // Every text file opens: bytes that aren't UTF-8 show as replacement characters.
+    .Ok(std.text.from_utf8_lossy(bytes))
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, ui.WindowHost } {
+        let args = std.os.args()
+        if args.len() != 1 && !(args.len() == 3 && args[1] == "--screenshot") {
+            std.sys.Stdio.eprintln("usage: bloodpanel FILE [--screenshot OUT.png]")
+            return 2
+        }
+        match load(args[0]) {
+            .Ok(text) => {
+                let app = App.open(args[0], move text)
+                if args.len() == 3 { screenshot(app, args[2]) } else { run(move app) }
+            }
+            .Err(why) => { std.sys.Stdio.eprintln("bloodpanel: $why"); 1 }
+        }
+    }
+}
+
+fn run(move app: App) -> u8 needs { ui.WindowHost } {
+    let s = move app
+    let r = ui.app.Runner.open<ui.app.Main, Msg>()
+    defer r.close()
+    let greeted = false
+    while r.next(mut s,
+        { s, mut sh => sh.window(ui.app.MAIN, "${s.name} - BloodPanel", 1000.0, 720.0) },
+        { _, s, mut v => draw(s, mut v) },
+        { mut s, move msg, mut cmds => on(mut s, move msg, mut cmds) }) {
+        if !greeted { greeted = r.send(mut s, ui.app.MAIN, .Ready) { mut s, move msg, mut cmds => on(mut s, move msg, mut cmds) } }
+        if std.mem.take(mut s.copied) is .Some(text) {
+            let _ = r.with_window(ui.app.MAIN) { mut w => let _ = w.clipboard_write(text) }
+        }
+    }
+    if greeted { 0 } else { 2 }
+}
+
+/// Renders one frame offscreen, to check the drawing without opening a window.
+fn screenshot(app: App, path: str) -> u8 needs { ui.WindowHost } {
+    let sh = ui.Window.open(1000.0, 720.0, "BloodPanel", .Dark, .Headless { scale: .Retina2x })
+    defer sh.close()
+    if !sh.is_open() { return 2 }
+    let scene = ui.Scene.open<Msg>(256, 1000.0, 720.0)
+    let kind = scene.step_host_with(app, mut sh, draw)
+    let _ = sh.present_offscreen(mut scene, kind, false)
+    if sh.screenshot(path) { 0 } else { 1 }
+}

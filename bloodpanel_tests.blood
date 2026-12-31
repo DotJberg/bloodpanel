@@ -1,0 +1,147 @@
+namespace bloodpanel
+
+const W: f32 = 800.0
+const H: f32 = 400.0
+
+/// Feeds events through the real draw and input code, without a window.
+fn feed(mut s: App, events: Vec<ui.Input>) {
+    let scene = ui.Scene.open<Msg>(64, W, H)
+    let shell = ui.FakeShell {}
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw)
+    for ev in events {
+        scene.input_with(mut s, ev, draw) { mut s, move msg, move cmds => on(mut s, move msg, mut cmds); move cmds }
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw)
+    }
+}
+
+const GEO: Geo = Geo { w: 700.0, h: 400.0, cw: 8.0 }
+
+fn press(mut s: App, key: ui.KeyIn, mods: ui.Mods) { s.key(key, mods, GEO) }
+
+test "lines end before their line break" {
+    let b = Buffer.new("ab\r\n\nc", "")
+    assert b.lines() == 3
+    assert b.line_end(0) == 2
+    assert b.line_end(1) == b.starts[1]
+    assert b.line_end(2) == 6
+    assert b.line_of(0) == 0
+    assert b.line_of(4) == 1
+    assert b.line_of(6) == 2
+    assert Buffer.new("", "").lines() == 1
+}
+
+test "tabs, wide characters and emoji keep their columns" {
+    let b = Buffer.new("a\tb日c👩‍💻d", "")
+    assert b.col_of(0, 2) == 4
+    assert b.col_of(0, 3) == 5
+    assert b.col_of(0, 6) == 7
+    assert b.col_of(0, b.text.len()) == 11
+    assert b.byte_at(0, 4.2) == 2
+    assert b.byte_at(0, 99.0) == b.text.len()
+    // A tab reaches the next stop whatever follows it.
+    assert Buffer.new("a\té", "").col_of(0, 4) == 5
+    assert b.right(3) == 6
+    assert b.left(6) == 3
+}
+
+test "caret stops map to a column and back" (seed: u64, mut random: std.Tape) {
+    let pieces: Vec<str> = ["a", "\t", "é", "日", "👩‍💻", " ", "\n", "\r\n", "x_1"]
+    let text = ""
+    for _ in 0..random.pick(20) { text.push(pieces[random.pick(pieces.len())]) }
+    let b = Buffer.new(move text, "")
+    let at: u64 = 0
+    assert b.left(at) == 0
+    while at < b.text.len() {
+        let line = b.line_of(at)
+        assert b.byte_at(line, b.col_of(line, at).to_f32()) == at
+        let next = b.right(at)
+        assert next > at
+        assert b.left(next) == at
+        at = next
+    }
+}
+
+test "a jump into a long file colors lines the same as reading from the top" {
+    let text = ""
+    for i in 0..1000 { text.push(if i % 300 == 10 { "/* open\n" } else if i % 300 == 290 { "close */\n" } else { "let x = 1\n" }) }
+    let b = Buffer.new(move text, "rs")
+    b.prepare(900)
+    let lexer = syntax.start("rs")
+    let want: Vec<syntax.Span> = []
+    let got: Vec<syntax.Span> = []
+    assert b.lines() == 1001
+    for i in 0..900 {
+        syntax.lex_line(mut lexer, b.text[b.starts[i]..b.line_end(i)], mut want)
+        if i % 100 == 77 {
+            let jumped = b.lexer_at(i)
+            syntax.lex_line(mut jumped, b.text[b.starts[i]..b.line_end(i)], mut got)
+            assert got == want
+        }
+    }
+}
+
+test "language comes from the extension" {
+    assert language_of("/a/b.jsonl") == "json"
+    assert language_of("/a.b/Makefile") == ""
+    assert language_of("X.RS") == "rs"
+}
+
+test "clicking, dragging and copying" {
+    let s = App.open("a.txt", "hello world\nsecond line\n")
+    let gutter: f32 = 80.0
+    feed(mut s, [.Down { x: 799.0, y: 5.0 }, .Move { x: 799.0, y: 25.0 }, .Up { x: 799.0, y: 25.0 }])
+    assert s.sel.anchor == 11
+    assert s.sel.caret == 23
+    feed(mut s, [.Focus { id: ui.key("editor") }, .Key { key: .Char { ch: 'c' }, mods: ui.Mods { cmd: true } }])
+    assert s.copied == .Some("\nsecond line")
+    // After release, moving the mouse no longer selects.
+    feed(mut s, [.Move { x: gutter, y: 5.0 }])
+    assert s.sel.caret == 23
+}
+
+test "double-click picks a word and triple-click a line" {
+    let s = App.open("a.txt", "one two_2, three\nnext")
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, .Press { at: 6, on: 5, extend: false, clicks: 2 }, mut cmds)
+    assert s.buf.text[s.sel.start()..s.sel.end()] == "two_2"
+    on(mut s, .Press { at: 6, on: 5, extend: false, clicks: 3 }, mut cmds)
+    assert s.buf.text[s.sel.start()..s.sel.end()] == "one two_2, three\n"
+}
+
+test "keyboard moves and selects" {
+    let s = App.open("a.txt", "long line\nab\nlong line")
+    press(mut s, .End, ui.Mods {})
+    press(mut s, .Down, ui.Mods {})
+    assert s.sel.caret == 12
+    // Up and Down remember the column across a short line.
+    press(mut s, .Down, ui.Mods {})
+    assert s.sel.caret == 22
+    press(mut s, .Left, ui.Mods { shift: true })
+    assert s.sel.start() == 21
+    press(mut s, .Char { ch: 'a' }, ui.Mods { cmd: true })
+    assert s.sel.end() - s.sel.start() == s.buf.text.len()
+    press(mut s, .Up, ui.Mods { cmd: true })
+    assert s.sel == ui.doc.Selection {}
+}
+
+test "scrolling stops at both ends and the caret stays in view" {
+    let text = ""
+    for i in 0..500 { text.push("line $i\n") }
+    let s = App.open("a.txt", move text)
+    feed(mut s, [.Wheel { x: 200.0, y: 100.0, dx: 0.0, dy: -50.0 }])
+    assert s.top == 0.0
+    feed(mut s, [.Wheel { x: 200.0, y: 100.0, dx: 0.0, dy: 1.0e9 }])
+    assert s.top == 501.0 * 20.0 + 20.0 - 400.0
+    press(mut s, .Up, ui.Mods { cmd: true })
+    assert s.top == 0.0
+    press(mut s, .Down, ui.Mods { cmd: true })
+    assert s.top > 9000.0
+}
+
+test "empty, broken and one-line files all draw" {
+    for text in ["", "\n", "\r\n", "\t\t", "a\u{0}b", std.text.from_utf8_lossy([255, 254, 65])] {
+        let s = App.open("x.json", text.clone())
+        feed(mut s, [.Down { x: 300.0, y: 300.0 }, .Up { x: 300.0, y: 300.0 }])
+        assert s.sel.caret <= s.buf.text.len()
+    }
+}
