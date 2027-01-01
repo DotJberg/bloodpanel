@@ -14,8 +14,10 @@ A window that already has the folder open is used again.
 
   --wait                 stay until the window closes, for programs such as Git
   --screenshot OUT.png   draw one frame to a file, without a window
-  --skill                print instructions for AI agents, as a SKILL.md
   --help                 print this
+  --skill                print instructions for AI agents, as a SKILL.md
+
+AI agents: run bp --skill before you use bp. It's short, and says how to show code well.
 "
 
 /// Agents run `bp --skill` to read this, so it always fits this version. It's also a whole skill file.

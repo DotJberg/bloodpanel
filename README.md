@@ -53,7 +53,7 @@ bp . src/login.ts:40-62 src/session.ts:12
 Put this line in your `CLAUDE.md` or `AGENTS.md`, so it knows how:
 
 ```
-To show me code, use `bp`. Run `bp --skill` first to see how.
+When I ask to see, show or open code or files, open them on my screen with `bp`, as well as answering. Run `bp --skill` first to see how.
 ```
 
 ## Built with Blood
