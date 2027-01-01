@@ -1,0 +1,213 @@
+/// The dark and light colors, and the buttons and icons every part of the window shares.
+namespace bloodpanel
+
+/// Colors by what they're for, as 0xRRGGBB.
+pub struct Hues {
+    pub theme: ui.tokens.Theme
+    /// Whether to draw pictures yet.
+    pub icons: bool = true
+    /// Behind the text, behind the lists and headers around it, and behind bars.
+    pub page: u32, pub side: u32, pub bar: u32
+    /// Text, from plainest to faintest, and line numbers.
+    pub text: u32, pub name: u32, pub soft: u32, pub quiet: u32, pub number: u32
+    pub warn: u32, pub bad: u32, pub red: u32
+    /// Thin lines, and the outline of boxes and buttons.
+    pub rule: u32, pub edge: u32, pub edge_on: u32
+    pub button: u32, pub button_hover: u32, pub tab: u32
+    /// Rows: under the pointer, the open file, the one with the keyboard, and a picked cell.
+    pub hover: u32, pub here: u32, pub picked: u32, pub cell: u32, pub cell_row: u32
+    pub select: u32, pub hit: u32, pub hit_here: u32, pub hit_edge: u32
+    pub added: u32, pub changed: u32, pub removed: u32
+    pub add_soft: u32, pub add_strong: u32, pub add_text: u32, pub cut_soft: u32, pub cut_strong: u32, pub blank: u32
+    /// A conflict's markers, the one the caret is in, and its two other parts.
+    pub mark: u32, pub mark_here: u32, pub base: u32, pub incoming: u32
+    pub problem: u32, pub problem_bar: u32
+    /// Code.
+    pub keyword: u32, pub string: u32, pub constant: u32, pub kind: u32, pub function: u32, pub property: u32
+}
+
+pub const DARK: Hues = Hues {
+    theme: .Dark
+    page: 0x0F0E10, side: 0x171518, bar: 0x1D1A1E
+    text: 0xF4EFEA, name: 0xD8D1CB, soft: 0xB8B0AA, quiet: 0x989189, number: 0x827B77
+    warn: 0xE6B673, bad: 0xF08A7E, red: 0xE0222F
+    rule: 0x2A262B, edge: 0x3E383F, edge_on: 0x4A3A3E
+    button: 0x29252A, button_hover: 0x363037, tab: 0x363037
+    hover: 0x221F23, here: 0x35272B, picked: 0x6B2A30, cell: 0x55303A, cell_row: 0x1F1A1E
+    select: 0x3D3640, hit: 0x3F3212, hit_here: 0x8A5F0E, hit_edge: 0xF0B440
+    added: 0x8CC277, changed: 0x7FAEE3, removed: 0xE8776F
+    add_soft: 0x1A2A1A, add_strong: 0x2F5A2F, add_text: 0xD5F0C4, cut_soft: 0x321A1C, cut_strong: 0x6B2A2D, blank: 0x161417
+    mark: 0x2E2619, mark_here: 0x5A4526, base: 0x211E22, incoming: 0x1A2536
+    problem: 0xF0574F, problem_bar: 0x2A2224
+    keyword: 0xF2727B, string: 0xA9CC8F, constant: 0xE6B673, kind: 0x7FC8CC, function: 0x93B7F2, property: 0xD7A9D0
+}
+
+pub const LIGHT: Hues = Hues {
+    theme: .Light
+    page: 0xFFFEFC, side: 0xF4EFEA, bar: 0xEDE6E0
+    text: 0x1F1A1C, name: 0x3A3336, soft: 0x5A5153, quiet: 0x6B6163, number: 0x7A7074
+    warn: 0x8A5600, bad: 0xB8281F, red: 0xD01C29
+    rule: 0xDED5CE, edge: 0xC9BEB7, edge_on: 0xB9ABA4
+    button: 0xFFFEFC, button_hover: 0xE6DDD6, tab: 0xFFFEFC
+    hover: 0xE9E1DB, here: 0xE6DCD6, picked: 0xF3C0C0, cell: 0xF7D0CF, cell_row: 0xF7F2EE
+    select: 0xD2E1F6, hit: 0xFFE8A3, hit_here: 0xFFC84A, hit_edge: 0xC47F00
+    added: 0x2F6D20, changed: 0x2763AD, removed: 0xB8362E
+    add_soft: 0xE8F5E3, add_strong: 0xB9E2AD, add_text: 0x1E4A14, cut_soft: 0xFDEAE8, cut_strong: 0xF6BFBA, blank: 0xF5F1ED
+    mark: 0xFBF2DC, mark_here: 0xF5DFAA, base: 0xF1EDEA, incoming: 0xE4EEFB
+    problem: 0xD92D20, problem_bar: 0xF9E6E2
+    keyword: 0xB8202B, string: 0x356A1C, constant: 0x8F5200, kind: 0x0B6E73, function: 0x2858B0, property: 0x87397D
+}
+
+/// Light, dark, or whichever one the Mac is set to.
+@derive(Copy, Eq)
+pub enum Theme { System, Light, Dark }
+
+/// A light or a dark window, going by what was chosen and what the Mac is set to.
+pub fn App.hues(a: App) -> Hues {
+    Hues { icons: a.icons, ..if a.theme == .Light || (a.theme == .System && a.mac_light) { LIGHT } else { DARK } }
+}
+
+pub fn rgb(hex: u32) -> ui.Color { ui.Color.from_rgb(hex, 1.0) }
+
+fn ink(hue: Hues, tone: syntax.Tone) -> ui.Color {
+    rgb(match tone {
+        .Keyword => hue.keyword
+        .StringLit | .Addition => hue.string
+        .Number | .Constant => hue.constant
+        .Comment => hue.quiet
+        .Type => hue.kind
+        .Function | .Info => hue.function
+        .Property | .Parameter => hue.property
+        .Deletion => hue.bad
+        .Operator | .Punctuation => hue.soft
+        .Plain | .Space | .Variable => hue.text
+    })
+}
+
+/// `Main` is the one thing to do, `On` is a switch that's on, and `Quiet` has no outline.
+@derive(Copy, Eq)
+pub enum Button { Plain, Main, On, Quiet }
+
+const BUTTON_H: f32 = 26.0
+
+/// One of the Mac's own pictures. The first one takes about 40 ms to load, so the window's first frame
+/// leaves room for them instead.
+pub fn picture(mut v: ui.View<Msg>, hue: Hues, key: str, symbol: str, box: f32, size: f32, color: ui.Color) {
+    if hue.icons { v.system_symbol(key, symbol, box, size, ui.FACE_MEDIUM, .Color { color }) }
+    else { v.row(key, ui.Box { w: .Fixed(box), h: .Fixed(box) }) { _ => () } }
+}
+
+fn button_look(mut v: ui.View<Msg>, hue: Hues, key: str, kind: Button, pad: f32) -> ui.StyleId {
+    let (fill, over, words): (ui.Color, u32, u32) = match kind {
+        .Plain => (rgb(hue.button), hue.button_hover, hue.text)
+        .Main => (rgb(0xD01C29), 0xB5121F, 0xFFFFFF)
+        .On => (rgb(hue.picked), hue.picked, hue.text)
+        .Quiet => (ui.Color.clear(), hue.button_hover, hue.soft)
+    }
+    v.style(ui.Style {
+        font: ui.Font.aligned(12.0, ui.FACE_MEDIUM, .Center), color: .Some(rgb(words))
+        bg: .Some(fill), hover_bg: .Some(rgb(over)), pressed_bg: .Some(rgb(if kind == .Main { 0x8F0E18 } else { hue.edge }))
+        border_w: if kind == .Plain { 1.0 } else { 0.0 }, border: .Some(rgb(hue.edge))
+        radius: 6.0, pad: ui.Insets.xy(pad, 4.0), focus_for: v.scope_id().child(key)
+    })
+}
+
+pub fn button(mut v: ui.View<Msg>, hue: Hues, key: str, label: str, kind: Button, move msg: Msg) {
+    let look = button_look(mut v, hue, key, kind, 10.0)
+    v.button_box(key, label, .Hug, .Fixed(BUTTON_H), look, move msg)
+}
+
+/// A square button with a picture. `label` is for screen readers.
+pub fn icon_button(mut v: ui.View<Msg>, hue: Hues, key: str, label: str, symbol: str, kind: Button, move msg: Msg) {
+    v.stack(key, ui.Box { w: .Fixed(BUTTON_H), h: .Fixed(BUTTON_H) }) { mut v =>
+        let look = button_look(mut v, hue, "action", kind, 0.0)
+        v.button_box("action", "", .Fill, .Fill, look, move msg)
+        v.describe_label(label)
+        v.col("over", ui.Box { h: .Fill, pad: ui.Insets.all(5.0) }) { mut v =>
+            v.decorative()
+            picture(mut v, hue, "icon", symbol, 16.0, 13.0, rgb(if kind == .Quiet { hue.soft } else { hue.text }))
+        }
+    }
+}
+
+/// A row of choices where one is on. They share `width` equally.
+pub fn choices(mut v: ui.View<Msg>, hue: Hues, key: str, labels: [str], on: u64, width: f32, send: |u64| -> Msg) {
+    let track = v.style(ui.Style { bg: .Some(rgb(hue.bar)), border_w: 1.0, border: .Some(rgb(hue.rule)), radius: 7.0 })
+    v.row(key, ui.Box { w: .Fixed(width), h: .Fixed(BUTTON_H + 2.0), align: .Center, pad: ui.Insets.all(2.0), style: track }) { mut v =>
+        for i in 0..labels.len {
+            let id = v.scope_id().index(i)
+            let look = v.style(ui.Style {
+                font: ui.Font.aligned(12.0, ui.FACE_MEDIUM, .Center), color: .Some(rgb(if i == on { hue.text } else { hue.soft }))
+                bg: .Some(if i == on { rgb(hue.tab) } else { ui.Color.clear() }), hover_bg: .Some(rgb(if i == on { hue.tab } else { hue.hover }))
+                border_w: if i == on { 1.0 } else { 0.0 }, border: .Some(rgb(hue.edge))
+                radius: 5.0, pad: ui.Insets.xy(4.0, 2.0), focus_for: id
+            })
+            v.col_ix(i, ui.Box { h: .Fill }) { mut v =>
+                v.button_box("pick", labels[i], .Fill, .Fill, look, send(i))
+                v.describe(if i == on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+            }
+        }
+    }
+}
+
+/// What stands for a kind of file: a picture, or a couple of letters for a programming language.
+pub enum Mark { Symbol(str), Letters(str) }
+
+/// The mark for a file, and its color.
+pub fn mark_of(name: str, hue: Hues) -> (Mark, u32) {
+    let low = std.text.ascii_lower_str(name)
+    let ext: str = std.path.extension(low) ?? ""
+    if ext.starts_with(".") { ext = ext[1..ext.len()].clone() }
+    if low.starts_with("license") || low.starts_with("licence") { return (.Symbol("checkmark.seal"), hue.constant) }
+    if low == "dockerfile" || low == "makefile" { return (.Symbol("hammer"), hue.soft) }
+    if low.starts_with(".git") { return (.Symbol("arrow.triangle.branch"), hue.soft) }
+    if low.starts_with(".env") || low.ends_with(".lock") || low == "package-lock.json" { return (.Symbol("lock"), hue.quiet) }
+    match ext {
+        "ts" | "mts" | "cts" => (.Letters("TS"), hue.function)
+        "tsx" | "jsx" => (.Letters(if ext == "tsx" { "TX" } else { "JX" }), hue.kind)
+        "js" | "mjs" | "cjs" => (.Letters("JS"), hue.constant)
+        "py" | "pyi" => (.Letters("PY"), hue.function)
+        "rs" => (.Letters("RS"), hue.bad)
+        "go" => (.Letters("GO"), hue.kind)
+        "c" | "h" => (.Letters("C"), hue.function)
+        "cpp" | "cc" | "cxx" | "hpp" => (.Letters("C+"), hue.function)
+        "m" | "mm" => (.Letters("OC"), hue.function)
+        "cs" => (.Letters("C#"), hue.property)
+        "java" => (.Letters("JV"), hue.bad)
+        "kt" | "kts" => (.Letters("KT"), hue.property)
+        "rb" => (.Letters("RB"), hue.bad)
+        "php" => (.Letters("PH"), hue.property)
+        "lua" => (.Letters("LU"), hue.function)
+        "zig" => (.Letters("ZG"), hue.constant)
+        "sql" => (.Symbol("cylinder.split.1x2"), hue.property)
+        "swift" => (.Symbol("swift"), hue.constant)
+        "blood" => (.Symbol("drop.fill"), hue.red)
+        "json" | "jsonl" | "ndjson" | "jsonc" | "json5" => (.Symbol("curlybraces"), hue.constant)
+        "csv" | "tsv" | "parquet" => (.Symbol("tablecells"), hue.added)
+        "md" | "markdown" | "mdx" | "txt" | "rst" => (.Symbol("doc.text"), hue.function)
+        "html" | "htm" | "xml" | "vue" | "svelte" => (.Symbol("chevron.left.forwardslash.chevron.right"), hue.bad)
+        "css" | "scss" | "sass" | "less" => (.Symbol("paintbrush"), hue.property)
+        "yaml" | "yml" | "toml" | "ini" | "conf" | "cfg" | "plist" => (.Symbol("gearshape"), hue.soft)
+        "sh" | "bash" | "zsh" | "fish" | "ps1" | "bat" => (.Symbol("terminal"), hue.added)
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" | "ico" | "icns" | "bmp" | "tiff" => (.Symbol("photo"), hue.property)
+        "pdf" => (.Symbol("doc.richtext"), hue.bad)
+        "zip" | "gz" | "tar" | "tgz" | "xz" | "zst" | "7z" => (.Symbol("doc.zipper"), hue.quiet)
+        "mp3" | "wav" | "m4a" | "flac" | "ogg" => (.Symbol("waveform"), hue.property)
+        "mp4" | "mov" | "webm" | "mkv" => (.Symbol("film"), hue.property)
+        _ => (.Symbol("doc"), hue.quiet)
+    }
+}
+
+const ICON_W: f32 = 18.0
+
+pub fn draw_icon(mut v: ui.View<Msg>, hue: Hues, name: str) {
+    let (mark, color) = mark_of(name, hue)
+    match mark {
+        .Symbol(symbol) => picture(mut v, hue, "icon", symbol, ICON_W, 12.0, rgb(color))
+        .Letters(text) => {
+            let look = v.style(ui.Style { font: ui.Font.aligned(9.5, ui.FACE_BOLD, .Center), color: .Some(rgb(color)) })
+            v.text_box("icon", text, .Fixed(ICON_W), .Hug, look)
+        }
+    }
+    v.decorative()
+}

@@ -21,6 +21,10 @@ pub enum Row { Heading(str), Unsaved(u64), Changed(u64), Item(u64) }
 /// Saving many files, a few at a time. Numbers point into `App.files`.
 pub struct Saving { pub files: Vec<u64> = [], pub at: u64 = 0, pub failed: Vec<str> = [], pub closing: bool = false }
 
+/// What the list beside the text shows.
+@derive(Copy, Eq)
+pub enum Side { Files, Changes }
+
 pub struct App {
     /// The open folder, or empty when only a file was opened.
     pub root: str = ""
@@ -31,6 +35,16 @@ pub struct App {
     /// Shown in place of the text while no file is open.
     pub note: str = "Choose a file to read."
     pub list: bool = false
+    pub side: Side = .Files
+    pub theme: Theme = .System
+    /// Set once the window has drawn its first frame.
+    pub icons: bool = false
+    /// Whether the Mac is set to light, from `mac_prefs`, which is where macOS keeps that.
+    pub mac_light: bool = false
+    pub mac_prefs: str = ""
+    pub mac_stamp: Option<Stamp> = .None
+    /// The file that remembers the theme. Empty when nothing should be remembered.
+    pub settings: str = ""
     pub list_w: f32 = 260.0
     /// Whether the file list has the keyboard, and the row it's on, as `App.row_key` names it.
     pub in_list: bool = false
@@ -50,10 +64,19 @@ pub struct App {
     pub todo: Option<Todo> = .None
     pub search: Search = Search {}
     pub saving: Option<Saving> = .None
+    pub ruler: Ruler = Ruler {}
+    /// Files that links on a page led away from, and a web address one of them leads to.
+    pub back: Vec<str> = []
+    pub visit: str = ""
     /// The window's size and the width of a character, to know what shows before drawing it.
     pub w: f32 = 1000.0
     pub h: f32 = 720.0
     pub cw: f32 = 8.0
+}
+
+/// A message under the file on screen, or in its place when there is none.
+pub fn App.say(mut a: App, text: str) {
+    if a.at < a.files.len() { a.files[a.at].bar = .Note(text.clone()) } else { a.note = text.clone() }
 }
 
 pub fn App.of(move file: Editor) -> App { App { files: [move file] } }
@@ -73,13 +96,22 @@ pub fn App.rows(a: App) -> Vec<Row> {
         if !head { out.push(.Heading("Unsaved")); head = true }
         out.push(.Unsaved(i))
     }
-    if a.changes.len() > 0 {
-        out.push(.Heading("Changes"))
-        for i in 0..a.changes.len() { out.push(.Changed(i)) }
+    if a.side == .Files {
+        if head { out.push(.Heading("Files")) }
+        for i in 0..a.items.len() { out.push(.Item(i)) }
+        if out.is_empty() { out.push(.Heading("This folder is empty")) }
+        return out
+    }
+    for (name, letters) in [("In conflict", "!"), ("Changed", "M"), ("New", "AU"), ("Deleted", "D")] {
+        let first = true
+        for i in 0..a.changes.len() {
+            if !letters.contains(a.changes[i].letter) { continue }
+            if first { out.push(.Heading(name.clone())); first = false }
+            out.push(.Changed(i))
+        }
     }
     if a.git_failed { out.push(.Heading("Couldn't read Git's changes")) }
-    out.push(.Heading("Files"))
-    for i in 0..a.items.len() { out.push(.Item(i)) }
+    else if a.changes.is_empty() { out.push(.Heading("Nothing has changed since the last commit")) }
     out
 }
 
@@ -95,7 +127,7 @@ fn App.row_key(a: App, row: Row) -> str {
 
 /// The row the keyboard is on: the picked one, or else the file on screen, or else the first.
 pub fn App.picked_row(a: App, rows: [Row]) -> u64 {
-    let here = if a.at < a.files.len() { "f${a.files[a.at].path}" } else { "" }
+    let here = if a.at < a.files.len() { "${if a.side == .Files { "f" } else { "c" }}${a.files[a.at].path}" } else { "" }
     let (shown, first) = (rows.len, rows.len)
     for i in 0..rows.len {
         let key = a.row_key(rows[i])
@@ -194,6 +226,36 @@ fn App.refresh(mut a: App, move found: Fresh) {
     }
 }
 
+/// Goes where a link on the page leads: a heading, a web page, or another file.
+fn App.follow(mut a: App, link: u64, geo: Geo) {
+    if link >= a.files[a.at].data.paper.links.len() { return }
+    let to = a.files[a.at].data.paper.links[link].clone()
+    let low = std.text.ascii_lower_str(to)
+    if low.starts_with("https://") || low.starts_with("http://") || low.starts_with("mailto:") { a.visit = move to; return }
+    let hash = to.find("#") ?? to.len()
+    let part = if hash < to.len() { unescape(to[hash + 1..to.len()].clone()) } else { "" }
+    let name = unescape(to[0..to[0..hash].find("?") ?? hash].clone())
+    if name == "" { a.files[a.at].jump(part); return }
+    // `#L12` and `:12` are lines, which is how agents point at code.
+    let (path, spot) = split_spot(name)
+    if part.starts_with("L") && spot is .None {
+        let n: Option<u64> = try std.text.parse_u64(part[1..part.find("-") ?? part.len()])
+        if n is .Some(line) { spot = .Some((line, 1)) }
+    }
+    if path.contains(":") { a.files[a.at].bar = .Note("BloodPanel can't open links like $to."); return }
+    let dir: str = std.path.parent(a.files[a.at].path) ?? ""
+    // A slash in front means the top of the project, like it does on GitHub.
+    let full = if path.starts_with("/") && a.root != "" { "${a.root}$path" } else if path.starts_with("/") || dir == "" { move path } else { std.path.normalize("$dir/$path") }
+    a.todo = .Some(.Follow { path: move full, part: move part, geo, to: if spot is .Some((line, col)) { .Some(Goto { line: line.saturating_sub(1), col: col.saturating_sub(1) }) } else { .None } })
+}
+
+/// Turns `%20` and the like back into what they stand for.
+fn unescape(text: str) -> str {
+    let out = ""
+    let read: Option<()> = try std.url.decode_segment(text, mut out)
+    if read is .None { text.clone() } else { move out }
+}
+
 /// What has the keyboard when the file list doesn't.
 fn App.main_id(a: App) -> ui.Id { if a.search.open { SEARCH() } else { EDITOR() } }
 
@@ -215,7 +277,17 @@ pub fn App.on(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Focus => cmds.focus(if a.list && a.files.is_empty() { LIST() } else { EDITOR() })
         .Open { path, diff, geo } => {
             a.picked = "${if diff { "c" } else { "f" }}$path"
+            a.back.clear()
             a.todo = .Some(.Open { path: move path, diff, geo })
+            cmds.focus(EDITOR())
+        }
+        .Follow { link, geo } => if a.at < a.files.len() {
+            a.files[a.at].on(.Release, mut cmds)
+            a.follow(link, geo)
+        }
+        .Back(geo) => {
+            let path = a.back.pop() ?? return
+            a.todo = .Some(.Open { path: move path, diff: false, geo })
             cmds.focus(EDITOR())
         }
         .Fold(path) => {
@@ -226,6 +298,21 @@ pub fn App.on(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .ScrollList { dy, h } => {
             let most = a.rows().len().to_f64() * ROW_H.to_f64() + ROW_H.to_f64() - h.to_f64()
             a.list_top = std.num.clamp(a.list_top + dy.to_f64(), 0.0, std.num.max(most, 0.0))
+        }
+        .ShowSide(side) => if a.root != "" {
+            if a.side != side { a.list_top = 0.0 }
+            a.side = side
+            a.list = true
+            cmds.focus(LIST())
+        }
+        .NextTheme => {
+            // Skip the one that wouldn't look any different.
+            a.theme = match a.theme { .System => if a.mac_light { .Dark } else { .Light }, .Light => if a.mac_light { .System } else { .Dark }, .Dark => if a.mac_light { .Light } else { .System } }
+            a.todo = .Some(.SaveTheme)
+        }
+        .Tick => {
+            if a.todo is .None { a.todo = .Some(.CheckTheme) }
+            if a.at < a.files.len() { a.files[a.at].on(.Tick, mut cmds) }
         }
         .ToggleList => if a.root != "" {
             a.list = !a.list

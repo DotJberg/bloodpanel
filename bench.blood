@@ -38,9 +38,13 @@ pub fn main() -> u8 {
         if !sh.is_open() { return 2 }
         let scene = ui.Scene.open<bloodpanel.Msg>(256, width, 720.0)
         s.on(.Size { w: width, h: 720.0, cw: 8.0 }, mut cmds)
-        s.ready()
+        s.ready(); s.ready_page(sh.host_handle())
         frame(mut scene, mut sh, s)
         let first = clock.elapsed_ns()
+        s.icons = true
+        scene.invalidate()
+        frame(mut scene, mut sh, s)
+        let icons = clock.elapsed_ns() - first
 
         if s.at < s.files.len() && s.files[s.at].hunks.len() > 0 {
             s.on(.ToggleDiff(bloodpanel.layout(s, width, 720.0, 8.0).geo), mut cmds)
@@ -52,7 +56,7 @@ pub fn main() -> u8 {
             for _ in 0..200 {
                 let t = std.time.Timer.start()
                 s.on(.Step { back: false, geo }, mut cmds)
-                s.ready()
+                s.ready(); s.ready_page(sh.host_handle())
                 scene.invalidate()
                 frame(mut scene, mut sh, s)
                 steps.push(t.elapsed_ns())
@@ -66,19 +70,19 @@ pub fn main() -> u8 {
         for _ in 0..FRAMES {
             let t = std.time.Timer.start()
             s.on( .Wheel { dx: 0.0, dy: 37.0, geo }, mut cmds)
-            s.ready()
+            s.ready(); s.ready_page(sh.host_handle())
             scene.invalidate()
             frame(mut scene, mut sh, s)
             times.push(t.elapsed_ns())
         }
         let jump = std.time.Timer.start()
         s.on( .Key { key: .Down, mods: ui.Mods { cmd: true }, geo }, mut cmds)
-        s.ready()
+        s.ready(); s.ready_page(sh.host_handle())
         scene.invalidate()
         frame(mut scene, mut sh, s)
         let jumped = jump.elapsed_ns()
         times.sort()
-        std.sys.Stdio.eprintln("read and index ${us(opened)} us, first frame at ${us(first)} us, jump to end ${us(jumped)} us")
+        std.sys.Stdio.eprintln("read and index ${us(opened)} us, first frame at ${us(first)} us, icons ${us(icons)} us later, jump to end ${us(jumped)} us")
         std.sys.Stdio.eprintln("scroll frame: median ${us(times[FRAMES / 2])} us, 99th percentile ${us(times[FRAMES * 99 / 100])} us, worst ${us(times[FRAMES - 1])} us")
         if s.files[s.at].data.view != .Text { return 0 }
         let typed: Vec<u64> = []
@@ -96,7 +100,7 @@ pub fn main() -> u8 {
             let t = std.time.Timer.start()
             s.files[s.at].find.open = true
             s.files[s.at].find.field.set(word)
-            s.ready()
+            s.ready(); s.ready_page(sh.host_handle())
             scene.invalidate()
             frame(mut scene, mut sh, s)
             let found = t.elapsed_ns()
@@ -104,7 +108,7 @@ pub fn main() -> u8 {
             for _ in 0..50 {
                 let key = std.time.Timer.start()
                 s.on(.Type { text: "x", geo }, mut cmds)
-                s.ready()
+                s.ready(); s.ready_page(sh.host_handle())
                 scene.invalidate()
                 frame(mut scene, mut sh, s)
                 typed.push(key.elapsed_ns())

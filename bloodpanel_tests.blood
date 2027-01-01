@@ -95,14 +95,14 @@ test "language comes from the extension" {
 test "clicking, dragging and copying" {
     let s = Editor.open("a.txt", "hello world\nsecond line\n")
     let gutter: f32 = 80.0
-    feed(mut s, [.Down { x: 799.0, y: 5.0 }, .Move { x: 799.0, y: 25.0 }, .Up { x: 799.0, y: 25.0 }])
+    feed(mut s, [.Down { x: 799.0, y: TITLE_H + 5.0 }, .Move { x: 799.0, y: TITLE_H + 25.0 }, .Up { x: 799.0, y: TITLE_H + 25.0 }])
     assert s.sel.anchor == 11
     assert s.sel.caret == 23
     feed(mut s, [.Focus { id: EDITOR() }, .Key { key: .Char { ch: 'c' }, mods: ui.Mods { cmd: true } }])
     let assert .Some(.Copy(text)) = s.todo
     assert text == "\nsecond line"
     // After release, moving the mouse no longer selects.
-    feed(mut s, [.Move { x: gutter, y: 5.0 }])
+    feed(mut s, [.Move { x: gutter, y: TITLE_H + 5.0 }])
     assert s.sel.caret == 23
 }
 
@@ -138,7 +138,7 @@ test "scrolling stops at both ends and the caret stays in view" {
     feed(mut s, [.Wheel { x: 200.0, y: 100.0, dx: 0.0, dy: -50.0 }])
     assert s.top == 0.0
     feed(mut s, [.Wheel { x: 200.0, y: 100.0, dx: 0.0, dy: 1.0e9 }])
-    assert s.top == 501.0 * 20.0 + 20.0 - 400.0
+    assert s.top == 501.0 * 20.0 + 20.0 - (400.0 - TITLE_H.to_f64())
     press(mut s, .Up, ui.Mods { cmd: true })
     assert s.top == 0.0
     press(mut s, .Down, ui.Mods { cmd: true })

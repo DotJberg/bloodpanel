@@ -1,0 +1,168 @@
+namespace bloodpanel
+
+const PAGE_GEO: Geo = Geo { w: 700.0, h: 400.0, cw: 8.0 }
+
+/// A Markdown page, laid out as if every character were half its font's size wide.
+fn page_with(source: str, wide: f32) -> Editor needs { ui.WindowHost } {
+    let s = Editor.open("/p/docs/a.md", source.clone())
+    s.find_data()
+    s.make_paper()
+    s.lay_page(mut Ruler {}, Geo { w: wide, h: 400.0, cw: 8.0 })
+    move s
+}
+
+fn page_text(source: str) -> str {
+    let (text, _) = page_of(source)
+    move text
+}
+
+/// Each line on the page, in the order they're drawn.
+fn lines_of(s: Editor) -> Vec<str> {
+    let out: Vec<str> = []
+    for band in s.data.paper.bands {
+        let line = ""
+        for i in band.first..band.end { let b = s.data.paper.bits[i]; line.push(s.data.page[0].buf.text()[b.from..b.end]) }
+        out.push(move line)
+    }
+    out
+}
+
+test "a page leaves out the Markdown and keeps the words" {
+    assert page_text("# Hi *there*\n\nSome `code`, **bold** and [a link](x.md).\nSame line.\n") == "Hi there\n\nSome code, bold and a link. Same line."
+    assert page_text("- one\n- two\n  1. deep\n\nend") == "\u{2022} one\n\u{2022} two\n1. deep\n\nend"
+    assert page_text("- [x] done\n- [ ] not") == "[x] done\n[ ] not"
+    assert page_text("| a | b |\n|---|--:|\n| 1 | `x\\|y` |\n") == "a\tb\n1\tx|y"
+    assert page_text("> [!NOTE]\n> Read this.\n") == "Note\nRead this."
+    assert page_text("```js\nlet a = 1\n\nlet b\n```\n") == "let a = 1\n\nlet b"
+    assert page_text("---\nname: x\n---\n# T\n") == "name: x\n\nT"
+    assert page_text("<div align=\"center\">\n  <b>Hi</b><br>\n  <img src=\"a.png\" alt=\"Logo\">\n</div>\n<!-- no -->\n").trim() == "Hi\nImage: Logo"
+}
+
+test "Markdown opens as a page, and both ways stay at the same part" {
+    provide { ui.WindowHost } {
+        let source = ""
+        for i in 0..80 { source.push("## Part $i\n\nWords about it.\n\n") }
+        let s = page_with(source, 700.0)
+        assert s.data.view == .Page
+        s.jump("part-40")
+        s.lay_page(mut Ruler {}, PAGE_GEO)
+        assert s.data.page[0].top > 1000.0
+        s.show_as(.Text, PAGE_GEO)
+        assert s.buf.line_of(s.sel.caret) == 160
+        s.top = s.buf.starts.len().to_f64() * LINE_H.to_f64() / 2.0
+        let line = s.line_at(first_row(s, PAGE_GEO), PAGE_GEO)
+        s.show_as(.Page, PAGE_GEO)
+        s.lay_page(mut Ruler {}, PAGE_GEO)
+        let back = s.buf.line_of(s.page_source() ?? 0)
+        assert back + 4 >= line && back <= line + 4
+    }
+}
+
+test "a page wraps at spaces and keeps words with two styles whole" {
+    provide { ui.WindowHost } {
+        // 7.5 points a character, so 176 points hold 23 of them.
+        let s = page_with("one two three four fi**ve**, six", 120.0 + PAPER_PAD * 2.0 + 56.0)
+        for line in lines_of(s) { assert line.trim_end().len() <= 23 }
+        assert lines_of(s) == ["one two three four ", "five, six"]
+        // A word longer than the page is cut.
+        let long = page_with("a${std.text.repeat("b", 60)}", 200.0)
+        assert lines_of(long).len() > 1
+        // A list's marker shares the line with its first words.
+        assert lines_of(page_with("- one\n- two", 400.0)) == ["\u{2022} one", "\u{2022} two"]
+        assert lines_of(page_with("-\n- two", 400.0)).len() == 2
+    }
+}
+
+test "clicking a page finds the same place it was drawn at" (seed: u64, mut random: std.Tape) {
+    provide { ui.WindowHost } {
+        let parts: Vec<str> = ["# ", "- ", "1. ", "> ", "word ", "**", "*", "`", "```\n", "\n", "\n\n", "| a | b |\n|---|---|\n| 1 | 2 |\n", "[x](y)", "<b>", "<br>", "</div>", "<img alt=\"q\">", "  ", "\t", "---\n", "é日本", "👩‍👩‍👧 ", "- [x] ", "![i](j.png)", "&amp;", "\\", "~~", "<!--", "-->", "|", "> [!TIP]\n> "]
+        let source = ""
+        for _ in 0..random.pick(40) { source.push(parts[random.pick(parts.len())]) }
+        let s = page_with(source, 120.0 + random.pick(700).to_f32())
+        let p = s.data.paper
+        let text = s.data.page[0].buf.text()
+        let r = Ruler {}
+        let (at, last) = (0u64, 0.0f64)
+        for b in p.bits {
+            assert b.from >= at && b.end > b.from && b.end <= text.len()
+            assert text.is_char_boundary(b.from) && text.is_char_boundary(b.end)
+            at = b.end
+        }
+        for band in p.bands {
+            assert band.y >= last && band.end <= p.bits.len()
+            last = band.y
+            for i in band.first..band.end {
+                let b = p.bits[i]
+                assert b.y + b.h.to_f64() <= p.tall
+                let (_, on, _) = p.spot(text, r, b.x + 1.0, b.y + 2.0)
+                // With the source, so a failure shows what it was.
+                assert "$on in $source" == "${b.from} in $source"
+            }
+        }
+        for (place, source_at) in p.spots { assert place <= text.len() && source_at <= source.len() }
+    }
+}
+
+test "finding, selecting and copying on a page use what it shows" {
+    provide { ui.WindowHost } {
+        let s = page_with("Some **bold** words, and **bo**ld again.\n", 700.0)
+        let cmds = ui.Cmds.new<Msg>()
+        s.find.open = true
+        s.find.field.set("bold")
+        s.find_all()
+        assert s.find.hits == [(5, 9), (21, 25)]
+        s.on(.FindStep { back: false, geo: PAGE_GEO }, mut cmds)
+        s.on(.FindStep { back: false, geo: PAGE_GEO }, mut cmds)
+        assert s.data.page[0].sel.start() == 21
+        s.on(.Key { key: .Char { ch: 'c' }, mods: ui.Mods { cmd: true }, geo: PAGE_GEO }, mut cmds)
+        assert s.todo is .Some(.Copy(text)) && text == "bold"
+        // It can't be changed from here.
+        s.on(.Type { text: "x", geo: PAGE_GEO }, mut cmds)
+        assert !s.buf.dirty() && s.bar is .Note(_)
+        s.on(.ReplaceOpen(PAGE_GEO), mut cmds)
+        assert s.data.view == .Text
+    }
+}
+
+test "links lead to headings, files, lines and web pages" {
+    provide { ui.WindowHost } {
+        let s = page_with("[a](#the-end) [b](../src/x.ts#L12) [c](https://e.com/?q=1#z) [d](my%20file.md#part) [e](file:///etc/hosts) [f](/src/y.ts:3)\n\n## The end!\n", 700.0)
+        let a = App { root: "/p", files: [move s] }
+        let cmds = ui.Cmds.new<Msg>()
+        a.on(.Follow { link: 0, geo: PAGE_GEO }, mut cmds)
+        assert !(a.files[0].data.paper.want is .None)
+        a.on(.Follow { link: 1, geo: PAGE_GEO }, mut cmds)
+        assert a.todo is .Some(.Follow { path, to: .Some(to), .. }) && path == "/p/src/x.ts" && to.line == 11
+        a.on(.Follow { link: 2, geo: PAGE_GEO }, mut cmds)
+        assert a.visit == "https://e.com/?q=1#z"
+        a.on(.Follow { link: 3, geo: PAGE_GEO }, mut cmds)
+        assert a.todo is .Some(.Follow { path, part, .. }) && path == "/p/docs/my file.md" && part == "part"
+        a.todo = .None
+        a.on(.Follow { link: 4, geo: PAGE_GEO }, mut cmds)
+        assert a.todo is .None && a.files[0].bar is .Note(_)
+        a.on(.Follow { link: 5, geo: PAGE_GEO }, mut cmds)
+        assert a.todo is .Some(.Follow { path, to: .Some(to), .. }) && path == "/p/src/y.ts" && to.line == 2
+    }
+}
+
+test "a link to another file can be followed back" {
+    provide { std.sys.Host, std.os.Libc, ui.WindowHost } {
+        let temp = std.r#test.TempDir.with_prefix("bloodpanel")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let dir = std.sys.Fs.resolve(temp.path())?
+        put("$dir/a.md", "[b](b.md#two) [no](gone.md)")
+        put("$dir/b.md", "# One\n\n${std.text.repeat("text\n\n", 60)}\n# Two\n\n${std.text.repeat("text\n\n", 60)}")
+        let assert .Ok(a) = open_any("$dir/a.md")
+        let cmds = ui.Cmds.new<Msg>()
+        a.perform(mut cmds, 0)
+        a.on(.Follow { link: 1, geo: PAGE_GEO }, mut cmds)
+        a.perform(mut cmds, 0)
+        assert a.files.len() == 1 && a.files[0].bar is .Note(_) && a.back.is_empty()
+        a.on(.Follow { link: 0, geo: PAGE_GEO }, mut cmds)
+        a.perform(mut cmds, 0)
+        assert a.files[a.at].name == "b.md" && a.files[a.at].data.page[0].top > 500.0
+        a.on(.Back(PAGE_GEO), mut cmds)
+        a.perform(mut cmds, 0)
+        assert a.files[a.at].name == "a.md" && a.back.is_empty()
+    }
+}

@@ -387,60 +387,62 @@ pub fn App.search_on(mut a: App, msg: Msg, mut cmds: ui.Cmds<Msg>) -> bool {
 
 // Drawing it.
 
-pub fn SEARCH() -> ui.Id { ui.key("root").child("main").child("search").child("query") }
-pub fn SEARCH_WITH() -> ui.Id { ui.key("root").child("main").child("swap").child("query") }
-pub fn SEARCH_ONLY() -> ui.Id { ui.key("root").child("main").child("only").child("query") }
+pub fn SEARCH() -> ui.Id { ui.key("root").child("body").child("main").child("search").child("query") }
+pub fn SEARCH_WITH() -> ui.Id { ui.key("root").child("body").child("main").child("swap").child("query") }
+pub fn SEARCH_ONLY() -> ui.Id { ui.key("root").child("body").child("main").child("only").child("query") }
 
 /// Room for the ticks, when there are any.
 fn Search.tick_w(s: Search) -> f32 { if s.replace && s.did is .None { PAD + TICK + 4.0 } else { 0.0 } }
 priv const TICK: f32 = 14.0
 
-pub fn draw_search(a: App, mut v: ui.View<Msg>, geo: Geo) {
+pub fn draw_search(a: App, mut v: ui.View<Msg>, hue: Hues, geo: Geo) {
     let s = a.search
     let unsaved = a.unsaved()
     let more = s.note != "" || (s.replace && unsaved > 0) || !(s.did is .None) || !(a.saving is .None)
     let bars = 2.0 + if s.replace { 1.0 } else { 0.0 } + if more { 1.0 } else { 0.0 }
-    let height = std.num.max(v.height() - FIND_H * bars, ROW_H)
-    let look = v.style(ui.Style { bg: .Some(rgb(0x1D1A1E)), pad: ui.Insets.xy(PAD, 0.0), clip_children: true })
+    let height = std.num.max(geo.h - FIND_H * bars, ROW_H)
+    let look = v.style(ui.Style { bg: .Some(rgb(hue.bar)), pad: ui.Insets.xy(PAD, 0.0), clip_children: true })
     let bad = s.needle.why != "" && s.field.value != ""
-    let quiet = v.style(ui.Style { color: .Some(rgb(if bad { 0xE6B673 } else { 0xB8B0AA })) })
+    let quiet = v.style(ui.Style { color: .Some(rgb(if bad { hue.warn } else { hue.soft })) })
     let scopes: Vec<Scope> = [.All, .Names, .Text]
     v.row("search", ui.Box { h: .Fixed(FIND_H), align: .Center, gap: 8.0, style: look }) { mut v =>
-        draw_query(mut v, "Search files and text", s.field) { move change => .SearchEdit(move change) }
+        draw_list_button(a, mut v, hue)
+        draw_query(mut v, hue, "Search files and text", s.field) { move change => .SearchEdit(move change) }
         v.on_key(.Enter, ui.Mods {}, .SearchPick { row: s.picked, geo })
         v.on_key(.Tab, ui.Mods {}, .FocusOn(if s.replace { SEARCH_WITH() } else { SEARCH_ONLY() }))
         search_keys(s, mut v, height)
-        draw_how(mut v, s.how) { how => .SearchHow(how) }
-        ui.kit.button(mut v, "replace", "Replace", ui.kit.ButtonStyle { kind: if s.replace { .Secondary } else { .Ghost }, size: .Sm }, .Dark, .SearchReplace)
-        ui.kit.segments(mut v, "scope", ["All", "Files", "Text"], if s.scope == .All { 0 } else if s.scope == .Names { 1 } else { 2 }, 168.0, .Dark) { i => .SearchScope(scopes[i]) }
+        draw_how(mut v, hue, s.how) { how => .SearchHow(how) }
+        button(mut v, hue, "replace", "Replace", if s.replace { .On } else { .Plain }, .SearchReplace)
+        choices(mut v, hue, "scope", ["All", "Files", "Text"], if s.scope == .All { 0 } else if s.scope == .Names { 1 } else { 2 }, 150.0) { i => .SearchScope(scopes[i]) }
+        icon_button(mut v, hue, "close", "Close", "xmark", .Quiet, .SearchClose)
     }
     if s.replace {
         let n = s.ticked()
         v.row("swap", ui.Box { h: .Fixed(FIND_H), align: .Center, gap: 8.0, style: look }) { mut v =>
-            draw_query(mut v, "Replace with", s.with) { move change => .SearchWith(move change) }
+            draw_query(mut v, hue, "Replace with", s.with) { move change => .SearchWith(move change) }
             v.on_key(.Tab, ui.Mods {}, .FocusOn(SEARCH_ONLY()))
             search_keys(s, mut v, height)
             if s.did is .None && s.spots.len() > 0 {
-                ui.kit.button(mut v, "ticks", if n > 0 { "Untick all" } else { "Tick all" }, ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, .Dark, .SearchTickAll)
-                if n > 0 && !s.busy { ui.kit.button(mut v, "swap", "Replace in ${grouped(n)} ${if n == 1 { "line" } else { "lines" }}", ui.kit.ButtonStyle { kind: .Primary, size: .Sm }, .Dark, .SearchSwap) }
+                button(mut v, hue, "ticks", if n > 0 { "Untick all" } else { "Tick all" }, .Plain, .SearchTickAll)
+                if n > 0 && !s.busy { button(mut v, hue, "swap", "Replace in ${grouped(n)} ${if n == 1 { "line" } else { "lines" }}", .Main, .SearchSwap) }
             }
         }
     }
     v.row("only", ui.Box { h: .Fixed(FIND_H), align: .Center, gap: 8.0, style: look }) { mut v =>
-        draw_query(mut v, "Only in, such as: src, *.json, !tests", s.only) { move change => .SearchOnly(move change) }
+        draw_query(mut v, hue, "Only in, such as: src, *.json, !tests", s.only) { move change => .SearchOnly(move change) }
         search_keys(s, mut v, height)
         v.text("say", s.said(), quiet)
     }
     if more {
-        v.row("did", ui.Box { h: .Fixed(FIND_H), align: .Center, gap: 8.0, style: v.style(ui.Style { bg: .Some(rgb(0x2A2224)), pad: ui.Insets.xy(PAD, 0.0), clip_children: true }) }) { mut v =>
-            let words = v.style(ui.Style { color: .Some(rgb(0xF4EFEA)) })
+        v.row("did", ui.Box { h: .Fixed(FIND_H), align: .Center, gap: 8.0, style: v.style(ui.Style { bg: .Some(rgb(hue.problem_bar)), pad: ui.Insets.xy(PAD, 0.0), clip_children: true }) }) { mut v =>
+            let words = v.style(ui.Style { color: .Some(rgb(hue.text)) })
             if a.saving is .Some(job) {
                 v.text_box("say", "Saving ${grouped(job.at)} of ${grouped(job.files.len())} files\u{2026}", .Fill, .Hug, words)
                 return
             }
             v.text_box("say", s.outcome(unsaved), .Fill, .Hug, words)
-            if s.did is .Some(_) { ui.kit.button(mut v, "undo", "Undo", ui.kit.ButtonStyle { size: .Sm }, .Dark, .SearchUndo) }
-            if unsaved > 0 { ui.kit.button(mut v, "save", if unsaved == 1 { "Save 1 file" } else { "Save all ${grouped(unsaved)} files" }, ui.kit.ButtonStyle { kind: .Primary, size: .Sm }, .Dark, .SaveAll(false)) }
+            if s.did is .Some(_) { button(mut v, hue, "undo", "Undo", .Plain, .SearchUndo) }
+            if unsaved > 0 { button(mut v, hue, "save", if unsaved == 1 { "Save 1 file" } else { "Save all ${grouped(unsaved)} files" }, .Main, .SaveAll(false)) }
         }
     }
     let rows = s.rows()
@@ -448,7 +450,7 @@ pub fn draw_search(a: App, mut v: ui.View<Msg>, geo: Geo) {
     v.col("found", ui.Box { h: .Fill, style: clip }) { mut v =>
         let first = std.num.min((s.top / ROW_H.to_f64()).to_u64(), rows.len())
         let end = std.num.min(first + (height / ROW_H).to_u64() + 2, rows.len())
-        for i in first..end { draw_found(s, rows[i], i == s.picked, mut v, (i.to_f64() * ROW_H.to_f64() - s.top).to_f32(), geo) }
+        for i in first..end { draw_found(s, rows[i], i == s.picked, mut v, hue, (i.to_f64() * ROW_H.to_f64() - s.top).to_f32(), geo) }
         v.describe(ui.READ_ONLY, if s.picked < rows.len() { s.spoken(rows[s.picked]) } else { "" })
     }
     v.on_input_masked(ui.InputMask.of(.Wheel).union(ui.InputMask.pointer())) { move ev =>
@@ -515,42 +517,42 @@ fn Search.spoken(s: Search, row: Found) -> str {
     }
 }
 
-priv fn draw_tick(mut v: ui.View<Msg>, y: f32, on: bool, some: bool) {
+priv fn draw_tick(mut v: ui.View<Msg>, hue: Hues, y: f32, on: bool, some: bool) {
     let full = on || some
     let at = ui.Rect.new(PAD, y + (ROW_H - TICK) / 2.0, TICK, TICK)
-    let _ = v.paint_rect(ui.PaintRect { at, fill: rgb(if full { 0xE0222F } else { 0x0F0E10 }), radius: 3.0, border_w: 1.0, border_color: rgb(if full { 0xE0222F } else { 0x6A6268 }) })
+    let _ = v.paint_rect(ui.PaintRect { at, fill: rgb(if full { hue.red } else { hue.page }), radius: 3.0, border_w: 1.0, border_color: rgb(if full { hue.red } else { hue.number }) })
     if on { let _ = v.paint_text("\u{2713}", ui.PaintText { at: ui.Rect.new(PAD, y + (ROW_H - LINE_H) / 2.0, TICK, LINE_H), color: rgb(0xFFFFFF), font: ui.Font.aligned(11.0, ui.FACE_MEDIUM, .Center) }) }
     else if some { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(PAD + 3.5, y + ROW_H / 2.0 - 1.0, TICK - 7.0, 2.0), fill: rgb(0xFFFFFF) }) }
 }
 
-fn draw_found(s: Search, row: Found, picked: bool, mut v: ui.View<Msg>, y: f32, geo: Geo) {
+fn draw_found(s: Search, row: Found, picked: bool, mut v: ui.View<Msg>, hue: Hues, y: f32, geo: Geo) {
     let plain = ui.Font.sized(FONT_PT, ui.FACE_REGULAR)
     let drop = (ROW_H - LINE_H) / 2.0
     let x = s.tick_w()
-    if picked { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, y, v.width(), ROW_H), fill: rgb(0x55303A) }) }
+    if picked { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, y, v.width(), ROW_H), fill: rgb(hue.cell) }) }
     match row {
-        .Heading(text) => { let _ = v.paint_text(text, ui.PaintText { at: ui.Rect.new(PAD, y + drop, geo.w, LINE_H), color: rgb(0x918A85), font: ui.Font.sized(11.0, ui.FACE_MEDIUM) }) }
-        .Name(i) => { let _ = v.paint_text(s.names[i], ui.PaintText { at: ui.Rect.new(PAD * 2.0, y + drop, geo.w, LINE_H), color: rgb(0xF4EFEA), font: plain }) }
+        .Heading(text) => { let _ = v.paint_text(text, ui.PaintText { at: ui.Rect.new(PAD, y + drop, geo.w, LINE_H), color: rgb(hue.quiet), font: ui.Font.sized(11.0, ui.FACE_MEDIUM) }) }
+        .Name(i) => { let _ = v.paint_text(s.names[i], ui.PaintText { at: ui.Rect.new(PAD * 2.0, y + drop, geo.w, LINE_H), color: rgb(hue.text), font: plain }) }
         .File { first, count } => {
             let n: u64 = 0
             for i in first..first + count { if !s.spots[i].off { n += 1 } }
-            if x > 0.0 { draw_tick(mut v, y, n == count, n > 0) }
+            if x > 0.0 { draw_tick(mut v, hue, y, n == count, n > 0) }
             let path = s.spots[first].path
             let many = if x > 0.0 && n < count { "${grouped(n)} of ${grouped(count)}" } else { "${grouped(count)}${if count == FILE_SPOTS && !s.replace { "+" } else { "" }}" }
-            let _ = v.paint_text("${if s.shut.contains_str(path) { "\u{25B8}" } else { "\u{25BE}" }}  $path   $many", ui.PaintText { at: ui.Rect.new(x + PAD, y + drop, geo.w, LINE_H), color: rgb(0xB8B0AA), font: ui.Font.sized(FONT_PT, ui.FACE_MEDIUM) })
+            let _ = v.paint_text("${if s.shut.contains_str(path) { "\u{25B8}" } else { "\u{25BE}" }}  $path   $many", ui.PaintText { at: ui.Rect.new(x + PAD, y + drop, geo.w, LINE_H), color: rgb(hue.soft), font: ui.Font.sized(FONT_PT, ui.FACE_MEDIUM) })
         }
         .Spot(i) => {
             let p = s.spots[i]
-            if x > 0.0 { draw_tick(mut v, y, !p.off, false) }
+            if x > 0.0 { draw_tick(mut v, hue, y, !p.off, false) }
             let gutter = x + 8.0 * geo.cw
-            let _ = v.paint_text("${p.line + 1}", ui.PaintText { at: ui.Rect.new(x, y + drop, gutter - PAD - x, LINE_H), color: rgb(0x918A85), font: ui.Font.aligned(FONT_PT, ui.FACE_MONO, .Right) })
-            draw_spot(s, p, mut v, gutter, y + drop, geo.cw)
+            let _ = v.paint_text("${p.line + 1}", ui.PaintText { at: ui.Rect.new(x, y + drop, gutter - PAD - x, LINE_H), color: rgb(hue.quiet), font: ui.Font.aligned(FONT_PT, ui.FACE_MONO, .Right) })
+            draw_spot(s, p, mut v, hue, gutter, y + drop, geo.cw)
         }
     }
 }
 
 /// A line that matches. When it's about to be replaced, the new text shows after the old.
-fn draw_spot(s: Search, p: Spot, mut v: ui.View<Msg>, x: f32, y: f32, cw: f32) {
+fn draw_spot(s: Search, p: Spot, mut v: ui.View<Msg>, hue: Hues, x: f32, y: f32, cw: f32) {
     let lexer = syntax.start(language_of(p.path))
     let spans: Vec<syntax.Span> = []
     // A match over several lines still gets one row here, with a mark for each line break.
@@ -567,7 +569,7 @@ fn draw_spot(s: Search, p: Spot, mut v: ui.View<Msg>, x: f32, y: f32, cw: f32) {
                 let (from, end) = p.hits[h]
                 if !inside && from == i {
                     let w = (columns(text, from, end, col) - col).to_f32() * cw
-                    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x + col.to_f32() * cw, y, w, LINE_H), fill: rgb(if swap { 0x6B2A30 } else { HIT }) })
+                    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x + col.to_f32() * cw, y, w, LINE_H), fill: rgb(if swap { hue.cut_strong } else { hue.hit }) })
                     inside = true
                 }
                 if !inside || end != i { break }
@@ -576,8 +578,8 @@ fn draw_spot(s: Search, p: Spot, mut v: ui.View<Msg>, x: f32, y: f32, cw: f32) {
                     let new: Option<str> = if p.cut && h == 0 { .None } else { s.needle.swap(p.text, (from, end), s.with.value, mut near) }
                     let put = (new ?? "\u{2026}").replace("\r", "").replace("\n", "\u{21B5}").replace("\t", " ")
                     let w = columns(put, 0, put.len(), 0)
-                    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x + col.to_f32() * cw, y, w.to_f32() * cw, LINE_H), fill: rgb(0x2C4A2A) })
-                    let _ = draw_span(put, mut v, 0, put.len(), 0, y, -(x + col.to_f32() * cw), cw, rgb(0xD5F0C4))
+                    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x + col.to_f32() * cw, y, w.to_f32() * cw, LINE_H), fill: rgb(hue.add_strong) })
+                    let _ = draw_span(put, mut v, hue, 0, put.len(), 0, y, -(x + col.to_f32() * cw), cw, rgb(hue.add_text))
                     col += w
                 }
                 inside = false
@@ -585,14 +587,14 @@ fn draw_spot(s: Search, p: Spot, mut v: ui.View<Msg>, x: f32, y: f32, cw: f32) {
             }
             if i >= span.end { break }
             if p.text.byte(i) == '\n' {
-                let _ = draw_span("\u{21B5}", mut v, 0, 3, col, y, -x, cw, rgb(0x918A85))
+                let _ = draw_span("\u{21B5}", mut v, hue, 0, 3, col, y, -x, cw, rgb(hue.quiet))
                 col += 1
                 i += 1
                 continue
             }
             let stop = if h == p.hits.len() { span.end } else { std.num.min(span.end, if inside { p.hits[h].1 } else { p.hits[h].0 }) }
             stop = std.bytes.find_byte(p.text, i, stop, '\n')
-            col = draw_span(text, mut v, i, stop, col, y, -x, cw, ink(span.tone))
+            col = draw_span(text, mut v, hue, i, stop, col, y, -x, cw, ink(hue, span.tone))
             i = stop
         }
     }

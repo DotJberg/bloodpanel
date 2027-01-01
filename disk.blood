@@ -126,6 +126,7 @@ pub fn App.ready(mut a: App) needs { std.sys.Fs } {
         a.files[a.at].index()
         a.files[a.at].settle()
     }
+    if a.files[a.at].data.view == .Page { a.files[a.at].make_paper() }
     a.files[a.at].find_all()
     if std.mem.replace(mut a.files[a.at].find.send, false) {
         a.search.id += 1
@@ -135,10 +136,18 @@ pub fn App.ready(mut a: App) needs { std.sys.Fs } {
     // Going back to text changes the layout, so look again.
     let geo = layout(a, a.w, a.h, a.cw).geo
     match a.files[a.at].data.view {
-        .Text => ()
+        .Text | .Page => ()
         .Table => a.files[a.at].ready_table(geo)
         .Record => { a.files[a.at].ready_record(geo); a.files[a.at].find_in_page(geo) }
     }
+}
+
+/// Lays out the page that's about to show. `host` is the window, which knows how wide text is.
+pub fn App.ready_page(mut a: App, host: u64) needs { ui.WindowHost } {
+    if a.at >= a.files.len() || a.files[a.at].data.view != .Page { return }
+    a.ruler.host = host
+    let geo = layout(a, a.w, a.h, a.cw).geo
+    a.files[a.at].lay_page(mut a.ruler, geo)
 }
 
 fn Editor.ready_table(mut s: Editor, geo: Geo) needs { std.sys.Fs } {
@@ -278,6 +287,20 @@ pub fn App.show(mut a: App, path: str, diff: bool, geo: Geo, to: Option<Goto> = 
         a.files[a.at].diffing = true
         a.files[a.at].show_hunk(0, geo)
     }
+}
+
+/// Opens a file that a page links to, and remembers the way back.
+fn App.show_link(mut a: App, path: str, part: str, geo: Geo, to: Option<Goto>) needs { std.sys.Fs } {
+    let st = stat_real(path)
+    if !(st is .Some(f) && f.kind is .File) {
+        a.files[a.at].bar = .Note(if st is .None { "There's no file at ${a.short(path)}." } else { "${a.short(path)} is a folder. Choose it in the file list instead." })
+        return
+    }
+    let from = a.files[a.at].path.clone()
+    a.show(path, false, geo, to)
+    if a.files[a.at].path == from { return }
+    a.back.push(move from)
+    a.files[a.at].data.paper.anchor = part.clone()
 }
 
 /// For a file that's in `HEAD` but not on disk: shows the last committed version, read-only.
@@ -445,19 +468,57 @@ fn App.save_more(mut a: App) -> bool needs { std.sys.Fs, std.os.Libc } {
     job.closing
 }
 
+/// Reads the theme chosen last time, and what the Mac is set to. `home` is the person's own folder.
+// ponytail: only knows where macOS keeps these, add the folders for Windows and Linux when they're supported
+pub fn App.read_theme(mut a: App, home: str) needs { std.sys.Fs } {
+    a.mac_prefs = "$home/Library/Preferences/.GlobalPreferences.plist"
+    a.settings = "$home/Library/Application Support/BloodPanel/settings.json"
+    let saved: Option<Vec<u8>> = try std.sys.Fs.read(a.settings)
+    if saved is .Some(bytes) {
+        let text = std.text.from_utf8_lossy(bytes)
+        a.theme = if text.contains("\"theme\": \"light\"") { .Light } else if text.contains("\"theme\": \"dark\"") { .Dark } else { .System }
+    }
+    a.check_mac()
+}
+
+/// Notices when the Mac switches between light and dark. The setting is only in the file when it's
+/// dark. The number before the name is its length, which tells it from longer names that start the same.
+fn App.check_mac(mut a: App) needs { std.sys.Fs } {
+    if a.mac_prefs == "" { return }
+    let now = stamp_of(a.mac_prefs)
+    if now == a.mac_stamp { return }
+    let read: Option<Vec<u8>> = try std.sys.Fs.read(a.mac_prefs)
+    let .Some(bytes) = read else { return }
+    a.mac_stamp = now
+    a.mac_light = !std.text.from_utf8_lossy(bytes).contains("\u{13}AppleInterfaceStyle")
+}
+
+fn App.save_theme(mut a: App) needs { std.sys.Fs } {
+    if a.settings == "" { return }
+    let name = match a.theme { .System => "system", .Light => "light", .Dark => "dark" }
+    let dir: Option<str> = try std.path.parent(a.settings)
+    let saved = dir is .Some(up) && (try std.sys.Fs.make_dir_all(up)) is .Ok(_)
+        && (try std.sys.Fs.write_atomic(a.settings, "{\n  \"theme\": \"$name\"\n}\n")) is .Ok(_)
+    if !saved { a.say("The theme changed, but BloodPanel couldn't save that for next time.") }
+}
+
 /// Carries out whatever the last message asked for.
 pub fn App.perform(mut a: App, mut cmds: ui.Cmds<Msg>, host: u64) needs { ui.WindowHost, std.sys.Fs, std.os.Libc } {
     match std.mem.take(mut a.todo) {
         .Some(.Open { path, diff, geo, to }) => a.show(path, diff, geo, to)
+        .Some(.Follow { path, part, geo, to }) => a.show_link(path, part, geo, to)
         .Some(.List) => a.items = list_folder(a.root, 0, a.unfolded)
         .Some(.Swap) => a.swap_ticked()
         .Some(.SaveAll(closing)) => if a.save_all(closing) { a.close_next(mut cmds) }
+        .Some(.SaveTheme) => a.save_theme()
+        .Some(.CheckTheme) => a.check_mac()
         .Some(.SaveMore) => if a.save_more() { a.close_next(mut cmds) }
         _ => ()
     }
     if a.at >= a.files.len() { return }
     a.files[a.at].perform(host)
     a.ready()
+    a.ready_page(host)
     if a.files[a.at].closing && !a.files[a.at].buf.dirty() {
         a.files[a.at].closing = false
         a.close_next(mut cmds)
@@ -475,7 +536,7 @@ fn Editor.perform(mut s: Editor, host: u64) needs { ui.WindowHost, std.sys.Fs, s
         .CheckDisk => { s.check_disk(); s.check_head() }
         .Reload => s.reload()
         .KeepMine => { s.stamp = stamp_of(s.path); s.buf.mark_unsaved() }
-        .Open { .. } | .List | .Swap | .SaveAll(_) | .SaveMore => ()
+        .Open { .. } | .Follow { .. } | .List | .Swap | .SaveAll(_) | .SaveMore | .SaveTheme | .CheckTheme => ()
     }
     s.compare()
 }

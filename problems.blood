@@ -314,26 +314,25 @@ pub fn Data.shift_problems(mut d: Data, t: Touched) {
     }
 }
 
-fn draw_strip(s: Editor, mut v: ui.View<Msg>, geo: Geo) {
+fn draw_strip(s: Editor, mut v: ui.View<Msg>, hue: Hues, geo: Geo) {
     let d = s.data
     let n = d.problems.len()
-    let look = v.style(ui.Style { bg: .Some(rgb(if n > 0 { 0x2A2224 } else { 0x1A2A1A })), pad: ui.Insets.xy(PAD, 0.0) })
-    let words = v.style(ui.Style { color: .Some(rgb(0xF4EFEA)) })
-    let quiet = v.style(ui.Style { color: .Some(rgb(0xB8B0AA)) })
-    let small = ui.kit.ButtonStyle { size: .Sm }
+    let look = v.style(ui.Style { bg: .Some(rgb(if n > 0 { hue.problem_bar } else { hue.add_soft })), pad: ui.Insets.xy(PAD, 0.0) })
+    let words = v.style(ui.Style { color: .Some(rgb(hue.text)) })
+    let quiet = v.style(ui.Style { color: .Some(rgb(hue.soft)) })
     let best = if d.is_table() { "as a table" } else { "as records" }
     v.row("bar", ui.Box { h: .Fixed(BAR_H), align: .Center, gap: 8.0, style: look }) { mut v =>
         if n == 0 {
             v.text_box("say", "Everything's fixed. Save to show it $best.", .Fill, .Hug, words)
-            ui.kit.button(mut v, "show", "Show $best now", small, .Dark, .Show { view: d.best(), geo })
+            button(mut v, hue, "show", "Show $best now", .Plain, .Show { view: d.best(), geo })
             return
         }
         let (i, on) = s.problem_here()
         let p = d.problems[i]
         v.text_box("say", "${if d.view == .Text { "Line ${grouped(p.line + 1)}" } else if d.view == .Table { "Row ${grouped(p.row + 1)}" } else { "Record ${grouped(p.row + 1)}" }}: ${p.what}", .Fill, .Hug, words)
         if n > 1 { v.text("count", "${grouped(i + 1)} of ${grouped(n)}${if n == MOST_PROBLEMS { "+" } else { "" }}", quiet) }
-        if n > 1 || !on { ui.kit.button(mut v, "next", if on { "Next problem" } else { "Go to problem" }, small, .Dark, .NextProblem(geo)) }
-        if d.view != .Text { ui.kit.button(mut v, "fix", "Fix in text", small, .Dark, .FixProblem(geo)) }
-        ui.kit.button(mut v, "hide", "Hide", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, .Dark, .ToggleProblems)
+        if n > 1 || !on { button(mut v, hue, "next", if on { "Next problem" } else { "Go to problem" }, .Plain, .NextProblem(geo)) }
+        if d.view != .Text { button(mut v, hue, "fix", "Fix in text", .Plain, .FixProblem(geo)) }
+        button(mut v, hue, "hide", "Hide", .Quiet, .ToggleProblems)
     }
 }

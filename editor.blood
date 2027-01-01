@@ -18,10 +18,14 @@ pub enum Bar {
 pub enum Todo {
     /// Show a file, with its changes when `diff` is set.
     Open { path: str, diff: bool, geo: Geo, to: Option<Goto> = .None }
+    /// The same for a file that a page links to, which may not be there. `part` is a heading in it.
+    Follow { path: str, part: str, geo: Geo, to: Option<Goto> }
     /// Replace the ticked lines in the folder.
     Swap
     SaveAll(bool)
     SaveMore
+    SaveTheme
+    CheckTheme
     /// Read the folders shown in the file list again.
     List
     Copy(str)
@@ -116,6 +120,9 @@ pub enum Msg {
     Fold(str)
     ScrollList { dy: f32, h: f32 }
     ToggleList
+    ShowSide(Side)
+    /// Light, dark, or the same as the Mac.
+    NextTheme
     /// Goes to the file list, or back to the text.
     FocusList
     ListFocus(bool)
@@ -132,6 +139,10 @@ pub enum Msg {
     Pick { row: u64, col: u64, open: bool, geo: Geo }
     /// The next or previous record.
     Step { back: bool, geo: Geo }
+    /// A click on a link in a page, and a way back from where it went.
+    Follow { link: u64, geo: Geo }
+    Back(Geo)
+    OverLink(bool)
     /// Goes to the next place where the file breaks its format's rules.
     NextProblem(Geo)
     /// Opens the text at the problem on screen.
@@ -612,7 +623,7 @@ fn Editor.key(mut s: Editor, key: ui.KeyIn, mods: ui.Mods, geo: Geo) {
 pub fn Editor.on(mut s: Editor, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     if s.find_on(msg, mut cmds) || s.data_on(msg, mut cmds) { return }
     // Scrolling and selecting in a record work like they do in any other text.
-    if s.data.view == .Record && s.data.page.len() > 0 && (msg is .Wheel { .. } || msg is .Press { .. } || msg is .Drag { .. } || msg is .Release) {
+    if (s.data.view == .Record || s.data.view == .Page) && s.data.page.len() > 0 && (msg is .Wheel { .. } || msg is .Press { .. } || msg is .Drag { .. } || msg is .Release) {
         s.data.page[0].on(move msg, mut cmds)
         return
     }

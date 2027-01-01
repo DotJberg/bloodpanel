@@ -207,8 +207,9 @@ test "folders list first, unfold in place, and keep unsaved files in sight" {
 }
 
 test "clicking a change opens it" {
-    let a = App { root: "/p", list: true, changes: [Change { path: "/p/x", letter: "M" }] }
-    feed_app(mut a, [.Down { x: 40.0, y: 36.0 + HEADER_H }, .Up { x: 40.0, y: 36.0 + HEADER_H }])
+    let a = App { root: "/p", list: true, side: .Changes, changes: [Change { path: "/p/x", letter: "M" }] }
+    let y = TITLE_H + LIST_HEAD + ROW_H * 1.5
+    feed_app(mut a, [.Down { x: 40.0, y }, .Up { x: 40.0, y }])
     let assert .Some(.Open { path, diff, .. }) = a.todo
     assert path == "/p/x"
     assert diff
@@ -254,7 +255,7 @@ test "old lines can be selected and copied, but not edited" {
     s.set_base(.Some("one\ntwo\nthree\n"))
     s.on(.ToggleDiff(GEO), mut ui.Cmds.new<Msg>())
     // The feed is 800 wide, so the removed line has a row of its own, below "one".
-    let y = HEADER_H + LINE_H * 1.5
+    let y = TITLE_H + HEADER_H + LINE_H * 1.5
     feed(mut s, [.Down { x: 70.0, y }, .Move { x: 799.0, y }, .Up { x: 799.0, y }, .Key { key: .Char { ch: 'c' }, mods: ui.Mods { cmd: true } }])
     assert s.on_old
     let assert .Some(.Copy(text)) = s.todo
@@ -274,7 +275,7 @@ test "the button beside a change reverts it, and undo brings it back" {
     let s = Editor.open("a.txt", "one\n2\nthree\n")
     s.set_base(.Some("one\ntwo\nthree\n"))
     s.on(.ToggleDiff(GEO), mut ui.Cmds.new<Msg>())
-    let (x, y) = (10.0f32, HEADER_H + LINE_H * 1.5)
+    let (x, y) = (10.0f32, TITLE_H + HEADER_H + LINE_H * 1.5)
     feed(mut s, [.Down { x, y }, .Up { x, y }])
     assert s.buf.text() == "one\ntwo\nthree\n"
     assert s.hunks.is_empty()
@@ -317,25 +318,53 @@ fn keys(mut a: App, keys: Vec<ui.KeyIn>) {
 
 test "the keyboard moves through the file list, opens files and folds folders" {
     let a = App { root: "/p", list: true, changes: [Change { path: "/p/z/c", letter: "M" }], items: [item("z", 0, true, true), item("z/c", 1, false, false), item("b", 0, false, false)] }
-    // Rows: Changes, z/c, Files, z, z/c, b.
     keys(mut a, [.Down])
     assert a.in_list
-    assert a.picked == "f/p/z"
-    keys(mut a, [.Down, .Left])
+    assert a.picked == "f/p/z/c"
+    keys(mut a, [.Left])
     assert a.picked == "f/p/z"
     keys(mut a, [.Left])
     assert a.todo is .Some(.List)
     assert a.unfolded.contains_str("/p/z")
-    keys(mut a, [.Up, .Up, .Up])
+    keys(mut a, [.End])
+    assert a.picked == "f/p/b"
+    // What changed has a list of its own.
+    feed_app(mut a, [.Key { key: .Char { ch: 'g' }, mods: ui.Mods { ctrl: true, shift: true } }])
+    assert a.side == .Changes
+    keys(mut a, [.Up, .Up])
     assert a.picked == "c/p/z/c"
     keys(mut a, [.Space])
     let assert .Some(.Open { path, diff, .. }) = a.todo
     assert path == "/p/z/c" && diff
-    keys(mut a, [.End])
-    assert a.picked == "f/p/b"
-    // Stays on the same file when the rows above it go away.
-    a.refresh(Fresh { changes: [], branch: "" })
+    // Stays on the same file when the rows around it change.
+    a.refresh(Fresh { changes: [Change { path: "/p/a", letter: "!" }, Change { path: "/p/b", letter: "U" }, Change { path: "/p/z/c", letter: "M" }], branch: "" })
     assert a.picked_row(a.rows()) == 3
+    a.refresh(Fresh { changes: [], branch: "" })
+    assert a.rows().len() == 1
+}
+
+test "the theme follows the Mac, or what was chosen, which is remembered" {
+    provide { std.sys.Host, std.os.Libc } {
+        let temp = std.r#test.TempDir.with_prefix("bloodpanel")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let home = temp.path()
+        std.sys.Fs.make_dir_all("$home/Library/Preferences")?
+        let prefs = "$home/Library/Preferences/.GlobalPreferences.plist"
+        std.sys.Fs.write_atomic(prefs, "_\u{10}\u{13}AppleInterfaceStyle_\u{10}'AppleInterfaceStyleSwitchesAutomatically")?
+        let a = App {}
+        a.read_theme(home)
+        assert a.hues().page == DARK.page
+        // Only the longer name is left once the Mac is set to light.
+        std.sys.Fs.write_atomic(prefs, "_\u{10}'AppleInterfaceStyleSwitchesAutomatically")?
+        a.check_mac()
+        assert a.hues().page == LIGHT.page
+        a.on(.NextTheme, mut ui.Cmds.new<Msg>())
+        assert a.theme == .Dark && a.todo is .Some(.SaveTheme)
+        a.save_theme()
+        let b = App {}
+        b.read_theme(home)
+        assert b.theme == .Dark && b.mac_light && b.hues().page == DARK.page
+    }
 }
 
 test "dragging the edge of the file list resizes it" {

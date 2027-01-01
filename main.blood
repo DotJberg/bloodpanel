@@ -2,13 +2,17 @@
 namespace bloodpanel
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, ui.WindowHost, Waker } {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, ui.WindowHost, Waker, ui.desktop.DesktopSys, ui.desktop.Host.Live } {
         let .Some(w) = wanted(std.os.args()) else {
             std.sys.Stdio.eprintln("usage: bloodpanel [FILE_OR_FOLDER] [--goto FILE[:LINE[:COLUMN]]] [--screenshot OUT.png]")
             return 2
         }
         match open_wanted(w) {
-            .Ok(app) => if w.shot != "" { screenshot(move app, w.shot) } else { run(move app) }
+            .Ok(app) => {
+                let a = move app
+                if std.sys.Env.var_non_empty("HOME") is .Some(home) { a.read_theme(home) }
+                if w.shot != "" { screenshot(move a, w.shot) } else { run(move a) }
+            }
             .Err(why) => { std.sys.Stdio.eprintln("bloodpanel: $why"); 1 }
         }
     }
@@ -53,7 +57,10 @@ fn shell(a: App, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
         "${if s.buf.dirty() { "\u{25CF} " } else { "" }}${s.name}${if folder != "" { " \u{2014} $folder" } else { "" }}"
     }
     let wide = a.root != ""
-    sh.window(ui.app.MAIN, title, if wide { 1280.0 } else { 1000.0 }, if wide { 800.0 } else { 720.0 })
+    sh.window_with(ui.app.MAIN, title, ui.app.WindowSpec {
+        kind: .Standard { initial_size: ui.Size { w: if wide { 1280.0 } else { 1000.0 }, h: if wide { 800.0 } else { 720.0 } } }
+        theme: a.hues().theme
+    })
     sh.on_close(.CloseAsked)
     sh.on_quit(.CloseAsked)
     sh.every("disk", std.time.seconds(1), .Tick)
@@ -67,17 +74,20 @@ fn turn(mut r: ui.app.Runner<ui.app.Main, Msg>, mut a: App) -> bool needs { ui.W
         { mut a, move msg, mut cmds => a.on(move msg, mut cmds); a.perform(mut cmds, host) })
 }
 
-fn run(move app: App) -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Clock, std.os.Libc, std.tasks.Tasks, Waker } {
+fn run(move app: App) -> u8 needs { ui.desktop.Host, ui.WindowHost, std.sys.Fs, std.sys.Clock, std.os.Libc, std.tasks.Tasks, Waker } {
     let a = move app
     a.ready()
     let r = ui.app.Runner.open<ui.app.Main, Msg>()
     defer r.close()
     if !turn(mut r, mut a) || !r.is_open(ui.app.MAIN) { return 2 }
+    a.icons = true
     let _ = r.send(mut a, ui.app.MAIN, .Focus) { mut a, move msg, mut cmds => a.on(move msg, mut cmds) }
     let cw: f32 = 8.0
     let _ = r.with_window(ui.app.MAIN) { mut w => cw = std.num.max(w.measure_text("0000000000", FONT_PT, ui.FACE_MONO, "") / 10.0, 1.0) }
 
     let host = r.window_handle(ui.app.MAIN)
+    let _ = r.with_window(ui.app.MAIN) { mut w => let _ = w.font(FACE_SLANT, ITALICS, 0) }
+    a.ready_page(host)
     let root = a.root.clone()
     let found: std.sync.Channel<Fresh> = std.sync.Channel.unbounded()
     defer std.sync.Channel.release(move found)
@@ -104,6 +114,9 @@ fn run(move app: App) -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Clock, st
                 // So that the next round doesn't wait for a key or the mouse.
                 let _ = Waker.post_event(host, EV_WAKE, 0, 0, 0)
             }
+            let visit = std.mem.take(mut a.visit)
+            // Checks the address again, and only hands it to the browser.
+            if visit != "" && !((try ui.desktop.open_url(visit)) is .Ok(_)) { a.say("Couldn't open $visit.") }
             if std.mem.take(mut a.search.ask) is .Some(ask) { let _ = asks.send(move ask) }
             if r.window(ui.app.MAIN) is .Some(info) {
                 if a.w != info.w || a.h != info.h || a.cw != cw {
@@ -111,12 +124,13 @@ fn run(move app: App) -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Clock, st
                 }
                 let at = caret_rect(a, info.w, info.h, cw)
                 let edge = a.over_edge || a.sizing
+                let on_link = !a.search.open && a.at < a.files.len() && a.files[a.at].data.view == .Page && a.files[a.at].data.paper.over
                 let finding = a.search.open || (a.at < a.files.len() && a.files[a.at].find.open)
                 let _ = r.with_window(ui.app.MAIN) { mut w =>
                     // A search field places its own.
                     // ponytail: typing Japanese in the text while the find bar is open puts the popup in the corner, track the focus if that matters
                     if !finding { let _ = w.set_ime_cursor(ui.ImeCursor.at(at, 0, 0)) }
-                    let _ = w.set_cursor(if edge { .ResizeEW } else { .Default })
+                    let _ = w.set_cursor(if edge { .ResizeEW } else if on_link { .Pointer } else { .Default })
                 }
             }
         }
@@ -134,9 +148,12 @@ fn screenshot(move app: App, path: str) -> u8 needs { ui.WindowHost, std.sys.Fs 
     if app.root != "" { let news = look(app.root); app.refresh(move news) }
     let (w, h) = if app.root != "" { (1280.0f32, 800.0f32) } else { (1000.0f32, 720.0f32) }
     app.ready()
-    let sh = ui.Window.open(w, h, "BloodPanel", .Dark, .Headless { scale: .Retina2x })
+    let sh = ui.Window.open(w, h, "BloodPanel", app.hues().theme, .Headless { scale: .Retina2x })
     defer sh.close()
     if !sh.is_open() { return 2 }
+    let _ = sh.font(FACE_SLANT, ITALICS, 0)
+    app.ready_page(sh.host_handle())
+    app.icons = true
     let scene = ui.Scene.open<Msg>(256, w, h)
     let kind = scene.step_host_with(app, mut sh, draw)
     let _ = sh.present_offscreen(mut scene, kind, false)

@@ -1,36 +1,71 @@
-/// Draws the list beside the text: unsaved files, what changed since `HEAD`, and the folder.
+/// Draws the list beside the text: the folder's files, or what changed since `HEAD`.
 namespace bloodpanel
 
-fn letter_color(letter: str) -> ui.Color {
-    rgb(match letter {
-        "A" | "U" => 0x8CC277
-        "M" => 0x7FAEE3
-        "D" | "!" => 0xE8776F
-        _ => 0x918A85
-    })
+fn letter_color(hue: Hues, letter: str) -> u32 {
+    match letter {
+        "A" | "U" => hue.added
+        "M" => hue.changed
+        "D" | "!" => hue.removed
+        _ => hue.quiet
+    }
 }
 
-pub fn LIST() -> ui.Id { ui.key("root").child("list") }
+pub fn LIST() -> ui.Id { ui.key("root").child("body").child("list") }
 
 /// Width of the strip that resizes the list.
 const EDGE_W: f32 = 6.0
+/// Room above the list for searching and the tabs, and below it for the branch and the theme.
+const LIST_HEAD: f32 = 80.0
+const LIST_FOOT: f32 = 36.0
+const SIDE_PAD: f32 = 8.0
 
-pub fn draw_list(a: App, mut v: ui.View<Msg>, geo: Geo, width: f32) {
-    let height = v.height() - HEADER_H
+/// Height of the rows, in a window `h` points tall.
+fn list_h(h: f32) -> f32 { std.num.max(h - TITLE_H - LIST_HEAD - LIST_FOOT, ROW_H) }
+
+/// A picture and some words that can be clicked as one.
+fn draw_link(mut v: ui.View<Msg>, hue: Hues, key: str, label: str, symbol: str, hint: Option<str>, move msg: Msg) {
+    let fill = !(hint is .None)
+    let look = v.style(ui.Style {
+        bg: .Some(if fill { rgb(hue.page) } else { ui.Color.clear() }), hover_bg: .Some(rgb(hue.hover)), radius: 6.0
+        border_w: if fill { 1.0 } else { 0.0 }, border: .Some(rgb(hue.edge)), clip_children: true
+    })
+    v.row(key, ui.Box { w: if fill { .Fill } else { .Hug }, h: .Fixed(if fill { 28.0 } else { BUTTON_H }), align: .Center, gap: 6.0, pad: ui.Insets.xy(8.0, 0.0), style: look }) { mut v =>
+        v.on_click(move msg)
+        v.describe_label(label)
+        picture(mut v, hue, "icon", symbol, 14.0, 12.0, rgb(hue.soft))
+        v.decorative()
+        let words = v.style(ui.Style { color: .Some(rgb(hue.soft)), font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
+        v.text_box("label", label, if fill { .Fill } else { .Hug }, .Hug, words)
+        if hint is .Some(keys) { v.text("hint", keys, v.style(ui.Style { color: .Some(rgb(hue.quiet)), font: ui.Font.sized(11.0, ui.FACE_REGULAR) })) }
+    }
+}
+
+pub fn draw_list(a: App, mut v: ui.View<Msg>, hue: Hues, geo: Geo, width: f32) {
+    let height = list_h(v.height())
     let rows = a.rows()
-    let look = v.style(ui.Style { bg: .Some(rgb(0x171518)), clip_children: true })
+    let look = v.style(ui.Style { bg: .Some(rgb(hue.side)), clip_children: true })
     let picked = if a.in_list { a.picked_row(rows) } else { rows.len() }
     v.col("list", ui.Box { w: .Fixed(width - EDGE_W), h: .Fill, style: look }) { mut v =>
         let first = std.num.min((a.list_top / ROW_H.to_f64()).to_u64(), rows.len() - 1)
         let end = std.num.min(first + (height / ROW_H).to_u64() + 2, rows.len())
         let top = (first.to_f64() * ROW_H.to_f64() - a.list_top).to_f32()
-        v.row("tools", ui.Box { h: .Fixed(HEADER_H), align: .Center, gap: 4.0, pad: ui.Insets.xy(6.0, 0.0) }) { mut v =>
-            let quiet = ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }
-            ui.kit.button(mut v, "search", "Search", quiet, .Dark, .SearchOpen(.Text))
-            ui.kit.button(mut v, "replace", "Replace", quiet, .Dark, .SearchReplace)
+        v.col("tools", ui.Box { h: .Fixed(LIST_HEAD), gap: 8.0, pad: ui.Insets { left: SIDE_PAD, right: SIDE_PAD - EDGE_W, top: 6.0, specified: true } }) { mut v =>
+            draw_link(mut v, hue, "search", "Search", "magnifyingglass", .Some("\u{21E7}\u{2318}F"), .SearchOpen(.Text))
+            let n = a.changes.len()
+            let tabs: Vec<str> = ["Files", if n == 0 { "Changes" } else { "Changes  ${grouped(n)}" }]
+            choices(mut v, hue, "tabs", tabs, if a.side == .Files { 0 } else { 1 }, width - SIDE_PAD * 2.0) { i => .ShowSide(if i == 0 { .Files } else { .Changes }) }
         }
-        v.list("rows", ui.Box { h: .Fill }, ui.ListAt { first, end, anchor: first, top, sticky: .None, count: rows.len() }) { mut v =>
-            for i in first..end { draw_row(a, rows[i], i, i == picked, mut v, geo) }
+        v.list("rows", ui.Box { h: .Fill, pad: ui.Insets { left: SIDE_PAD - 2.0, specified: true } }, ui.ListAt { first, end, anchor: first, top, sticky: .None, count: rows.len() }) { mut v =>
+            for i in first..end { draw_row(a, rows[i], i, i == picked, mut v, hue, geo) }
+        }
+        v.row("foot", ui.Box { h: .Fixed(LIST_FOOT), align: .Center, gap: 6.0, pad: ui.Insets { left: PAD, specified: true } }) { mut v =>
+            if a.branch != "" {
+                picture(mut v, hue, "icon", "arrow.triangle.branch", 14.0, 11.0, rgb(hue.quiet))
+                v.decorative()
+            }
+            v.text_box("branch", a.branch, .Fill, .Hug, v.style(ui.Style { color: .Some(rgb(hue.soft)), font: ui.Font.sized(11.5, ui.FACE_REGULAR) }))
+            let (symbol, name) = match a.theme { .System => ("circle.lefthalf.filled", "Auto"), .Light => ("sun.max", "Light"), .Dark => ("moon", "Dark") }
+            draw_link(mut v, hue, "theme", name, symbol, .None, .NextTheme)
         }
     }
     v.on_input_masked(ui.InputMask.of(.Wheel).with(.Key).union(ui.InputMask.focus_change())) { move ev =>
@@ -47,7 +82,7 @@ pub fn draw_list(a: App, mut v: ui.View<Msg>, geo: Geo, width: f32) {
             _ => .Pass
         }
     }
-    let edge = v.style(ui.Style { bg: .Some(rgb(if a.sizing || a.over_edge { 0x4A3A3E } else { 0x171518 })) })
+    let edge = v.style(ui.Style { bg: .Some(rgb(if a.sizing || a.over_edge { hue.edge_on } else { hue.side })) })
     v.col("edge", ui.Box { w: .Fixed(EDGE_W), h: .Fill, style: edge }) { _ => () }
     v.on_input_masked(ui.InputMask.pointer()) { move ev =>
         match ev.kind {
@@ -64,49 +99,61 @@ pub fn draw_list(a: App, mut v: ui.View<Msg>, geo: Geo, width: f32) {
 pub fn window_key(key: ui.KeyIn, mods: ui.Mods) -> bool {
     if key is .F { n: 3 } { return true }
     let .Char { ch } = key else { return false }
+    if mods.ctrl && mods.shift && (ch == 'g' || ch == 'G') { return true }
     if !mods.cmd { return false }
-    match ch { 'b' | 'f' | 'F' | 'g' | 'G' | 'p' => true, 'e' | 'E' | 'h' | 'H' => mods.shift, 's' => mods.opt, _ => false }
+    match ch { 'b' | 'f' | 'F' | 'g' | 'G' | 'p' | '[' => true, 'e' | 'E' | 'h' | 'H' => mods.shift, 's' => mods.opt, _ => false }
 }
 
-fn draw_row(a: App, row: Row, ix: u64, picked: bool, mut v: ui.View<Msg>, geo: Geo) {
+fn draw_row(a: App, row: Row, ix: u64, picked: bool, mut v: ui.View<Msg>, hue: Hues, geo: Geo) {
     let here = if a.at < a.files.len() { a.files[a.at].path.clone() } else { "" }
     match row {
         .Heading(text) => {
-            let words = v.style(ui.Style { color: .Some(rgb(0x918A85)), font: ui.Font.sized(11.0, ui.FACE_MEDIUM) })
-            v.row_ix(ix, ui.Box { h: .Fixed(ROW_H), align: .Center, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
-                v.text_box("text", if text == "Changes" && a.branch != "" { "$text on ${a.branch}" } else { text.clone() }, .Fill, .Hug, words)
-            }
+            let words = v.style(ui.Style { color: .Some(rgb(hue.quiet)), font: ui.Font.sized(11.0, ui.FACE_SEMIBOLD) })
+            v.row_ix(ix, ui.Box { h: .Fixed(ROW_H), align: .Center, pad: ui.Insets.xy(6.0, 0.0) }) { mut v => v.text_box("text", text, .Fill, .Hug, words) }
         }
         .Unsaved(i) => {
-            let f = a.files[i]
-            draw_file(mut v, ix, a.short(f.path), 0, "\u{25CF}", rgb(0xF4EFEA), false, picked, .Open { path: f.path.clone(), diff: false, geo })
+            let path = a.files[i].path
+            v.row_ix(ix, row_box(mut v, hue, 0, path == here, picked)) { mut v =>
+                v.on_click(.Open { path: path.clone(), diff: false, geo })
+                draw_path(mut v, hue, a.short(path), hue.name, hue.quiet)
+                v.text("mark", "\u{25CF}", v.style(ui.Style { color: .Some(rgb(hue.text)) }))
+            }
         }
         .Changed(i) => {
             let c = a.changes[i]
-            draw_file(mut v, ix, a.short(c.path), 0, c.letter, letter_color(c.letter), c.path == here, picked, .Open { path: c.path.clone(), diff: true, geo })
+            v.row_ix(ix, row_box(mut v, hue, 0, c.path == here, picked)) { mut v =>
+                v.on_click(.Open { path: c.path.clone(), diff: true, geo })
+                if c.path == here || picked { v.describe(ui.SELECTED, "") }
+                let color = letter_color(hue, c.letter)
+                draw_path(mut v, hue, a.short(c.path), if c.letter == "D" { hue.quiet } else { hue.name }, hue.quiet)
+                v.text("mark", c.letter, v.style(ui.Style { color: .Some(rgb(color)), font: ui.Font.sized(11.5, ui.FACE_SEMIBOLD) }))
+            }
         }
         .Item(i) => {
             let item = a.items[i]
             let mark = a.marks.get_cloned_str(item.path) ?? ""
-            let color = if mark == "" || item.folder { rgb(0xD8D1CB) } else { letter_color(mark) }
-            let name = if item.folder { "${if item.open { "\u{25BE}" } else { "\u{25B8}" }} ${item.name}" } else { item.name.clone() }
-            draw_file(mut v, ix, name, item.depth, mark, color, item.path == here, picked,
-                if item.folder { .Fold(item.path.clone()) } else { .Open { path: item.path.clone(), diff: false, geo } })
+            let color = letter_color(hue, mark)
+            v.row_ix(ix, row_box(mut v, hue, item.depth, item.path == here, picked)) { mut v =>
+                v.on_click(if item.folder { .Fold(item.path.clone()) } else { .Open { path: item.path.clone(), diff: false, geo } })
+                if item.path == here || picked { v.describe(ui.SELECTED, "") }
+                if item.folder {
+                    picture(mut v, hue, "arrow", if item.open { "chevron.down" } else { "chevron.right" }, 10.0, 9.0, rgb(hue.quiet))
+                    v.decorative()
+                    picture(mut v, hue, "icon", if item.open { "folder" } else { "folder.fill" }, ICON_W, 12.0, rgb(hue.soft))
+                    v.decorative()
+                } else {
+                    v.spacer("arrow", .Fixed(10.0), .Fixed(1.0))
+                    draw_icon(mut v, hue, item.name)
+                }
+                v.text_box("name", item.name, .Fill, .Hug, v.style(ui.Style { color: .Some(rgb(if mark == "" || item.folder { hue.name } else { color })) }))
+                if mark != "" { v.text("mark", mark, v.style(ui.Style { color: .Some(rgb(color)), font: ui.Font.sized(11.5, ui.FACE_SEMIBOLD) })) }
+            }
         }
     }
 }
 
-priv fn draw_file(mut v: ui.View<Msg>, ix: u64, name: str, depth: u64, mark: str, color: ui.Color, here: bool, picked: bool, move msg: Msg) {
-    let look = v.style(ui.Style {
-        bg: .Some(rgb(if picked { 0x6B2A30 } else if here { 0x3A2A2E } else { 0x171518 }))
-        hover_bg: .Some(rgb(if picked { 0x6B2A30 } else if here { 0x3A2A2E } else { 0x242025 }))
-        clip_children: true
-    })
-    let words = v.style(ui.Style { color: .Some(color) })
-    v.row_ix(ix, ui.Box { h: .Fixed(ROW_H), align: .Center, gap: 8.0, style: look, pad: ui.Insets { left: 12.0 + depth.to_f32() * 14.0, right: 12.0, specified: true } }) { mut v =>
-        v.on_click(move msg)
-        if here || picked { v.describe(ui.SELECTED, "") }
-        v.text_box("name", name, .Fill, .Hug, words)
-        if mark != "" { v.text("mark", mark, words) }
-    }
+priv fn row_box(mut v: ui.View<Msg>, hue: Hues, depth: u64, here: bool, picked: bool) -> ui.Box {
+    let fill = if picked { hue.picked } else if here { hue.here } else { hue.side }
+    let style = v.style(ui.Style { bg: .Some(rgb(fill)), hover_bg: .Some(rgb(if picked || here { fill } else { hue.hover })), radius: 5.0, clip_children: true })
+    ui.Box { h: .Fixed(ROW_H), align: .Center, gap: 5.0, style, pad: ui.Insets { left: 6.0 + depth.to_f32() * 14.0, right: 8.0, specified: true } }
 }

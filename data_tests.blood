@@ -157,7 +157,7 @@ test "clicking picks a cell, and a double click opens its record" {
             a.w = W
             a.h = H
             a.ready()
-            let (x, y) = (layout(a, W, H, 8.0).gutter + 60.0, HEADER_H + HEAD_H + ROW_H + 5.0)
+            let (x, y) = (layout(a, W, H, 8.0).gutter + 60.0, TITLE_H + HEADER_H + HEAD_H + ROW_H + 5.0)
             feed_app(mut a, [.Down { x, y }, .Up { x, y }])
             assert a.files[0].data.row == 1
             assert a.files[0].data.col == 1

@@ -2,7 +2,7 @@
 
 A fast, lightweight, cross-platform text editor, built first for **reading** code and data, much of it written by AI agents. Written in [Blood](https://github.com/anomalyco/blood).
 
-Status: steps 1 to 5 work: it opens a file or a folder, in color, can edit, undo and save, shows what changed since Git's `HEAD`, shows data files as tables and records, points out their format errors, finds files and text, and replaces text in a file or a folder. Update this file when a decision changes or a command starts working. Don't document commands that haven't been run.
+Status: steps 1 to 5 work: it opens a file or a folder, in color, can edit, undo and save, shows what changed since Git's `HEAD`, shows data files as tables and records, points out their format errors, finds files and text, replaces text in a file or a folder, and shows Markdown as a page. It has a dark and a light theme. Update this file when a decision changes or a command starts working. Don't document commands that haven't been run.
 
 ## Commands
 
@@ -20,8 +20,13 @@ blood build bloodpanel.bench.main -o /tmp/bloodpanel-bench && /tmp/bloodpanel-be
 - No I/O: `buffer.blood` (text, undo, lines and columns), `changes.blood` (comparing two versions, which row shows what, and conflict markers), `editor.blood` (one open file and its keys), `app.blood` (the window: open files, file list, closing).
 - `data.blood` (no I/O): finding rows in CSV, TSV, JSONL and JSON, moving around tables and records, and laying a record out as a page. `parquet.blood`: our own Parquet reader. `problems.blood`: format errors, and the strip that shows them.
 - `find.blood` (no I/O): finding and replacing text in one file, regexes, and `--goto`. `search.blood` (no I/O): the view that searches the folder and replaces in it. `seek.blood`: the thread that does it.
-- `view.blood` draws the text and diff and takes raw input. `list.blood` draws the file list, and `table.blood` tables.
+- `view.blood` draws the title strip, text and diff and takes raw input. `list.blood` draws the file list, and `table.blood` tables.
+- `looks.blood`: both themes' colors, and the buttons and icons everything shares. `page.blood`: Markdown as a page.
 - `disk.blood`: loading, saving, listing folders and the clipboard. `git.blood`: `HEAD`, changed files and the folder watcher. `main.blood`: startup and the window. `bench.blood`: timings.
+- macOS keeps the top 32 points of the window for dragging it, so nothing there can be clicked. That strip (`TITLE_H`) only holds the title, and every button goes below it.
+- The file list has two tabs, Files and Changes. Changes groups what Git reports, and opening a file from it shows the text with its diff.
+- The theme follows macOS until someone uses the button under the file list. That choice is saved in `~/Library/Application Support/BloodPanel/settings.json`. Set `HOME` to another folder when testing, so the owner's settings stay as they are.
+- Loading the icons (SF Symbols) takes about 35 ms, so the first frame leaves room for them and the second draws them (`App.icons`).
 - Rows and lines differ while a diff shows, because removed lines take up rows. Convert with `row_of`, `place_of` and `Editor.line_at`.
 - Git status takes 0.1-0.2 s on 8,000 files, so `follow` runs it on its own thread, sends a `Fresh` and wakes the window.
 - The `git` package reads files up to 64 MB unless told otherwise. `head_text` raises that to 512 MB. `git.status` can't be told, and fails for the whole folder when a bigger tracked file has been touched, so `look` then falls back to `look_closely`.
@@ -32,7 +37,11 @@ blood build bloodpanel.bench.main -o /tmp/bloodpanel-bench && /tmp/bloodpanel-be
 - Uneven CSV rows and single bad JSONL lines keep the table or records, with the problems marked. JSON only reports its first error. JSON with comments, `tsconfig`, `jsconfig` and `.vscode` files aren't called broken.
 - YAML, TOML and XML are only checked (`Source.Checked`), with the official packages, and always show as text. Each reports its first error. Templates (`{{ }}`, `{% %}`) aren't checked, and a YAML `]` or quoted line that isn't indented far enough isn't an error, because most software accepts it. Compared with Ruby's Psych, Python's `tomllib` and expat on about 7,690 files from Homebrew and Blood's source, there were no false errors. The slowest took under 1 ms.
 - Files that can show in more than one way have a Text, Table and Record switch in the top right corner (`draw_toggles`), and Cmd+Shift+V. Everything opens as its table or records when it can. Cmd+Shift+M, or Hide, turns the strip and marks for problems off and on.
-- Drawing does no I/O. `App.ready` runs after every message and fetches the rows and columns about to show, which is why `App` knows the window's size. Anything that calls `App.on` without `App.perform`, such as `bench.blood`, has to call it too.
+- `.md` and `.markdown` files open as a page, up to 4 MB (`PAPER_BYTES`). Larger ones open as text, with the same switch. From Changes, a folder search or `--goto`, they open as text. The page is a locked `Editor` in `Data.page`, and `Paper.spots` ties places on it to places in the file, so switching keeps the place.
+- The page is parsed by the official `md` package. Images only show their description, bold italic shows as bold, and HTML tags other than the common ones are left out.
+- Laying out a page needs the window to measure text, so `App.ready_page` does it after `App.ready`.
+- Links on a page open headings, other files, and `http`, `https` and `mailto` in their own app. Any other kind is refused, because the file may come from anywhere. Back is Cmd+[.
+- Drawing does no I/O. `App.ready` runs after every message and fetches the rows and columns about to show, which is why `App` knows the window's size. Anything that calls `App.on` without `App.perform`, such as `bench.blood`, has to call both.
 - The official `parquet` package can't return rows and refuses nested columns, so `parquet.blood` reads the format itself. It only reads the pages it needs. Files can be damaged, so check every number read from one: a crash would lose unsaved edits in other files. It can't read Brotli, LZ4 or encrypted files.
 - Find (Cmd+F, then Enter, Cmd+G or F3) always looks through the file's text. In a table or a record, `show_hit` turns a match into a row and column, and `find_in_page` marks it on the record's page. In a table, each step goes to another cell.
 - Replace (Cmd+Option+F) only works on text, so it switches a table or record to text. Replace all is one edit, so it's one undo step. Undo forgets an edit over 1 GB (`HISTORY_BYTES`), so replace all refuses those.
@@ -57,17 +66,21 @@ blood build bloodpanel.bench.main -o /tmp/bloodpanel-bench && /tmp/bloodpanel-be
 
 | File | First frame | Scroll, median | Scroll, 99th percentile | Typing at the top, median | Typing, 99th percentile |
 |---|---|---|---|---|---|
-| Rust, 102,000 lines, 7 MB | 25-27 ms | 0.6 ms | 1.6-1.7 ms | 0.6 ms | 0.9-1.0 ms |
-| The same, with 34,000 changes showing | 36-39 ms | 0.8 ms | 1.3-2.3 ms | 0.9-1.0 ms | 1.8-2.5 ms |
-| JSONL, 20,000 lines, 86 MB | 60-62 ms | 0.7 ms | 0.8 ms | 2.0 ms | 5.7-6.1 ms |
-| The same, in Git with 2 changes showing | 108-118 ms | 0.7 ms | 2.0 ms | 2.5 ms | 5.1-6.1 ms |
-| CSV table, 700,000 rows, 83 MB | 81-89 ms | 0.6 ms | 0.9-1.8 ms | | |
-| Parquet table, 200,000 chats, 5 MB | 29-36 ms | 0.6 ms | 1.8-2.0 ms | | |
-| Parquet table, 300 columns, 15 MB | 31-38 ms | 0.6 ms | 1.1-1.9 ms | | |
+| Rust, 102,000 lines, 7 MB | 24 ms | 0.6 ms | 1.6 ms | 0.6 ms | 0.9-1.0 ms |
+| The same, with 34,000 changes showing | 38-39 ms | 0.8 ms | 1.5-2.3 ms | 1.0 ms | 2.8-3.2 ms |
+| JSONL, 20,000 lines, 86 MB | 61-69 ms | 0.7 ms | 0.8-0.9 ms | 2.4-2.5 ms | 5.4-6.3 ms |
+| The same, in Git with 2 changes showing | 110 ms | 0.7 ms | 1.1-2.0 ms | 2.5 ms | 6.0-6.1 ms |
+| CSV table, 700,000 rows, 83 MB | 82-90 ms | 0.6 ms | 1.8-2.0 ms | | |
+| Parquet table, 200,000 chats, 5 MB | 33-40 ms | 0.6 ms | 1.5-2.1 ms | | |
+| Parquet table, 300 columns, 15 MB | 32-40 ms | 0.6 ms | 1.9-2.1 ms | | |
+| Markdown page, 220 KB | 33-36 ms | 0.5 ms | 1.9-2.3 ms | | |
+| Markdown page, 3.9 MB | 81-85 ms | 0.5 ms | 1.8-2.1 ms | | |
 
-Going to the next record of that JSONL file takes 0.6 ms (median) and 2.0-2.3 ms (99th percentile).
+The icons come 34-45 ms after the first frame, or 2 ms where there are only a few.
 
-Typing with the find bar open takes 0.8 ms (median) in the Rust file and 4.5 ms in the JSONL file when nothing matches, 5.3 ms with 492,000 matches, and 12 ms with the most it keeps, a million.
+Going to the next record of that JSONL file takes 0.6 ms (median) and 2.2-2.5 ms (99th percentile).
+
+Typing with the find bar open takes 0.8 ms (median) in the Rust file and 4.7 ms in the JSONL file when nothing matches, 5.5 ms with 492,000 matches, and 12-13 ms with the most it keeps, a million.
 
 Searching Blood's source (8,049 files, 253 MB) for `parse_row` takes 91-97 ms for 65 lines, and the regex `fn \w+_row\(` takes 112-155 ms for 592, after 37-68 ms to list the files when the box opens.
 

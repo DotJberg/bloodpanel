@@ -4,7 +4,7 @@ namespace bloodpanel
 
 /// How a file is shown. Only text can be edited.
 @derive(Copy, Eq, Show)
-pub enum View { Text, Table, Record }
+pub enum View { Text, Table, Record, Page }
 
 pub enum Source {
     None
@@ -15,6 +15,8 @@ pub enum Source {
     /// JSON: a list of records, or one record.
     Json
     Parquet(Parquet)
+    /// Shown as a page.
+    Markdown
     /// Checked for mistakes, but only shown as text.
     Checked(Checked)
 }
@@ -68,9 +70,10 @@ pub struct Data {
     pub from: u64 = 0
     pub from_col: u64 = 0
     pub cols: u64 = 0
-    /// The record on screen laid out as text, and the row and width it was made for.
+    /// The record on screen laid out as text, or the text of a Markdown page, and the row and width it was made for.
     pub page: Vec<Editor> = []
     pub made: Option<(u64, u64)> = .None
+    pub paper: Paper = Paper {}
     /// Where each top field starts in `page`, to open a record at the cell that was picked.
     pub tops: Vec<u64> = []
     /// The record isn't valid JSON, so it's shown as it is.
@@ -82,7 +85,7 @@ pub struct Data {
 pub fn Data.is_table(d: Data) -> bool { d.source is .Delimited(_) || d.source is .Parquet(_) }
 
 /// How a file is shown when it's not text.
-pub fn Data.best(d: Data) -> View { match d.source { .None | .Checked(_) => .Text, .Lines | .Json => .Record, _ => .Table } }
+pub fn Data.best(d: Data) -> View { match d.source { .None | .Checked(_) => .Text, .Lines | .Json => .Record, .Markdown => .Page, _ => .Table } }
 
 /// Whether there's more than one way to show a file. JSON with comments has nothing to fix, but
 /// can't be shown as records either.
@@ -101,6 +104,7 @@ pub fn Editor.find_data(mut s: Editor) {
     else if name.ends_with(".yaml") || name.ends_with(".yml") { s.data.source = .Checked(.Yaml) }
     else if name.ends_with(".toml") { s.data.source = .Checked(.Toml) }
     else if name.ends_with(".xml") || name.ends_with(".svg") || name.ends_with(".xsd") || name.ends_with(".xsl") || name.ends_with(".plist") { s.data.source = .Checked(.Xml) }
+    else if name.ends_with(".md") || name.ends_with(".markdown") { s.data.source = .Markdown; if s.buf.len() > PAPER_BYTES { return } }
     else { return }
     s.index()
     if !s.conflicts.is_empty() { return }
@@ -167,7 +171,7 @@ pub fn fields_of(text: str, row: (u64, u64), separator: u8) -> Vec<str> {
 
 /// Finds the rows and the problems again if the text is different from last time.
 pub fn Editor.index(mut s: Editor) {
-    if s.data.source is .None || s.data.source is .Parquet(_) || s.data.indexed == .Some(s.buf.rev()) { return }
+    if s.data.source is .None || s.data.source is .Parquet(_) || s.data.source is .Markdown || s.data.indexed == .Some(s.buf.rev()) { return }
     s.data.indexed = .Some(s.buf.rev())
     s.data.cells.clear()
     s.data.wants.clear()
@@ -404,12 +408,23 @@ pub fn Editor.show_as(mut s: Editor, to: View, geo: Geo) {
     s.data.typed = ""
     if to == .Text {
         if s.data.source is .Parquet(_) { return }
+        let at: Option<u64> = if was == .Page { s.page_source() } else { .None }
         s.data.view = .Text
         s.data.waiting = s.data.problems.len() > 0
         s.data.page.clear()
         s.data.made = .None
+        if at is .Some(source) { s.show_line(s.buf.line_of(source), 0, geo) }
         // JSON's rows mean little in the text, so leave that where it was.
         if !(s.data.source is .Json) && s.data.row < s.data.rows.len() { s.show_line(s.buf.line_of(s.data.rows[s.data.row].0), 0, geo) }
+        return
+    }
+    if to == .Page {
+        // Start at the same part of it, unless that's the top.
+        let line = s.line_at(first_row(s, geo), geo)
+        s.diffing = false
+        s.data.view = .Page
+        s.make_paper()
+        if line > 0 { s.data.paper.want = .Some((s.data.paper.from_source(s.buf.starts[line]), true)) }
         return
     }
     s.data.view = to
@@ -500,10 +515,10 @@ fn Editor.data_key(mut s: Editor, key: ui.KeyIn, mods: ui.Mods, geo: Geo) {
             .End => s.data.pick(row, s.data.names.len(), geo)
             _ => ()
         }
-        .Left => s.go(if mods.cmd { 0 } else { row.saturating_sub(1) }, geo)
-        .Right => s.go(if mods.cmd { last } else { row + 1 }, geo)
+        .Left if s.data.view == .Record => s.go(if mods.cmd { 0 } else { row.saturating_sub(1) }, geo)
+        .Right if s.data.view == .Record => s.go(if mods.cmd { last } else { row + 1 }, geo)
         _ => if s.data.page.len() > 0 {
-            let far = s.data.page[0].buf.lines().to_f64() * LINE_H.to_f64()
+            let far = if s.data.view == .Page { s.data.paper.tall } else { s.data.page[0].buf.lines().to_f64() * LINE_H.to_f64() }
             let screen = std.num.max(geo.h - LINE_H * 2.0, LINE_H).to_f64()
             s.data.page[0].top += match key {
                 .Up => if mods.cmd { -far } else { -LINE_H.to_f64() * 2.0 }
@@ -515,7 +530,7 @@ fn Editor.data_key(mut s: Editor, key: ui.KeyIn, mods: ui.Mods, geo: Geo) {
                 .End => far
                 _ => 0.0
             }
-            s.data.page[0].clamp(geo)
+            if s.data.view == .Page { s.clamp_page(geo) } else { s.data.page[0].clamp(geo) }
         }
     }
 }
@@ -547,9 +562,12 @@ pub fn Editor.data_on(mut s: Editor, msg: Msg, mut cmds: ui.Cmds<Msg>) -> bool {
             s.data.left += dx.to_f64()
             s.data.clamp(geo)
         }
+        .Wheel { dy, geo, .. } if s.data.view == .Page => if s.data.page.len() > 0 { s.data.page[0].top += dy.to_f64(); s.clamp_page(geo) }
+        .Drag { at, geo, .. } if s.data.view == .Page => s.drag_page(at, geo)
+        .OverLink(over) => s.data.paper.over = over
         .Key { key, mods, geo } => s.data_key(key, mods, geo)
         .Type { text, .. } => {
-            let digits = text.len() > 0
+            let digits = text.len() > 0 && s.data.view != .Page
             for i in 0..text.len() { if text.byte(i) < '0' || text.byte(i) > '9' { digits = false } }
             if digits && s.data.typed.len() < 12 { s.data.typed.push(text) } else if !digits { s.say_read_only() }
         }

@@ -369,7 +369,7 @@ fn hit_at(hits: [(u64, u64)], at: u64) -> u64 {
 /// What to look for in the text, which can spell it differently than a table or a record does.
 fn Editor.find_word(s: Editor) -> str {
     let word = s.find.field.value
-    if s.data.view == .Text || s.find.how.regex { return word.clone() }
+    if s.data.view == .Text || s.data.view == .Page || s.find.how.regex { return word.clone() }
     if s.data.source is .Delimited(_) { return word.replace("\"", "\"\"") }
     json_word(word)
 }
@@ -386,7 +386,7 @@ pub fn Editor.find_all(mut s: Editor) {
     if !s.find.open { return }
     if s.data.view != .Text { s.index() }
     let word = s.find_word()
-    let made = (s.buf.rev(), "${s.find.how.cased}${s.find.how.regex}${s.data.view == .Text}$word")
+    let made = (s.buf.rev(), "${s.find.how.cased}${s.find.how.regex}${s.data.view}$word")
     if s.find.made == .Some(made.clone()) { return }
     if s.find.needle.word != s.find.field.value || s.find.needle.how != s.find.how { s.find.needle = Needle.new(s.find.field.value, s.find.how) }
     if s.data.source is .Parquet(_) {
@@ -394,6 +394,14 @@ pub fn Editor.find_all(mut s: Editor) {
         s.find.made = .Some(move made)
         s.find.busy = word != "" && s.find.needle.why == ""
         s.find.send = s.find.busy
+        return
+    }
+    if s.data.view == .Page {
+        // What's on the page, without the Markdown around it.
+        let gave_up = false
+        s.find.hits = if s.data.page.len() > 0 { hits_in(s.data.page[0].buf.text(), s.find.needle, 0, mut gave_up) } else { [] }
+        s.find.gave_up = gave_up
+        s.find.made = .Some(move made)
         return
     }
     // Column names aren't part of any row.
@@ -417,6 +425,12 @@ fn Editor.find_here(s: Editor) -> (u64, bool) {
     if s.data.view == .Text {
         let i = if s.sel.is_empty() { hit_at(hits, s.sel.caret) } else { first_hit(hits, s.sel.start()) }
         return (i, i < hits.len() && hits[i] == (s.sel.start(), s.sel.end()))
+    }
+    if s.data.view == .Page {
+        if s.data.page.is_empty() { return (0, false) }
+        let sel = s.data.page[0].sel
+        let i = if sel.is_empty() { hit_at(hits, sel.caret) } else { first_hit(hits, sel.start()) }
+        return (i, i < hits.len() && hits[i] == (sel.start(), sel.end()))
     }
     if s.data.count == 0 { return (0, false) }
     let at = s.find.at
@@ -459,6 +473,12 @@ fn Editor.col_at(s: Editor, at: u64) -> u64 {
 fn Editor.show_hit(mut s: Editor, i: u64, geo: Geo) {
     s.find.at = i
     if s.data.view == .Text { let (from, end) = s.find.hits[i]; s.show_range(from, end, geo); return }
+    if s.data.view == .Page {
+        let (from, end) = s.find.hits[i]
+        s.data.page[0].sel = ui.doc.Selection { anchor: from, caret: end }
+        s.show_on_page(from, false, geo)
+        return
+    }
     let (row, col) = s.hit_cell(i)
     if s.data.view == .Table { s.data.col = col }
     s.go(row, geo)
@@ -626,6 +646,7 @@ pub fn Editor.goto(mut s: Editor, to: Goto, geo: Geo) {
         s.go(to.line, geo)
         return
     }
+    if s.data.view == .Page { s.show_as(.Text, geo) }
     let line = std.num.min(to.line, s.buf.lines() - 1)
     let at = s.buf.starts[line]
     let end = s.buf.line_end(line)
@@ -657,7 +678,7 @@ pub fn Editor.goto(mut s: Editor, to: Goto, geo: Geo) {
 pub fn Editor.find_on(mut s: Editor, msg: Msg, mut cmds: ui.Cmds<Msg>) -> bool {
     match msg {
         .FindOpen => {
-            let record = s.data.view == .Record && s.data.page.len() > 0
+            let record = (s.data.view == .Record || s.data.view == .Page) && s.data.page.len() > 0
             let picked = if record { s.data.page[0].taken(s.data.page[0].sel) } else if s.data.view == .Text && !s.on_old { s.buf.text()[s.sel.start()..s.sel.end()].clone() } else { "" }
             if picked != "" && picked.len() < 200 && !picked.contains("\n") { s.find.field.set(picked) }
             s.find.field.select_all()
@@ -715,18 +736,17 @@ fn Editor.find_again(mut s: Editor, geo: Geo) {
 
 pub const FIND_H: f32 = 44.0
 
-pub fn REPLACE() -> ui.Id { ui.key("root").child("main").child("replace").child("query") }
+pub fn REPLACE() -> ui.Id { ui.key("root").child("body").child("main").child("replace").child("query") }
 
 /// Height of the bar, with its second row when that shows.
 pub fn Editor.find_h(s: Editor) -> f32 {
     if !s.find.open { 0.0 } else if s.find.replace && s.data.view == .Text { FIND_H * 2.0 } else { FIND_H }
 }
 
-pub fn FIND() -> ui.Id { ui.key("root").child("main").child("find").child("query") }
+pub fn FIND() -> ui.Id { ui.key("root").child("body").child("main").child("find").child("query") }
 
-pub fn draw_find(s: Editor, mut v: ui.View<Msg>, geo: Geo) {
-    let look = v.style(ui.Style { bg: .Some(rgb(0x1D1A1E)), pad: ui.Insets.xy(PAD, 0.0), clip_children: true })
-    let small = ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }
+pub fn draw_find(s: Editor, mut v: ui.View<Msg>, hue: Hues, geo: Geo) {
+    let look = v.style(ui.Style { bg: .Some(rgb(hue.bar)), pad: ui.Insets.xy(PAD, 0.0), clip_children: true })
     let n = s.find.hits.len()
     let many = "${grouped(n)}${if n >= MOST_HITS { "+" } else if s.find.busy { "\u{2026}" } else { "" }}"
     let did: Option<u64> = if s.find.did is .Some((rev, count)) && rev == s.buf.rev() { .Some(count) } else { .None }
@@ -739,9 +759,9 @@ pub fn draw_find(s: Editor, mut v: ui.View<Msg>, geo: Geo) {
         else if n == 0 { "No matches" }
         else if on { "${grouped(i + 1)} of $many" }
         else { "$many ${if n == 1 { "match" } else { "matches" }}" }
-    let words = v.style(ui.Style { color: .Some(rgb(if n == 0 && did is .None && !s.find.busy { 0xE6B673 } else { 0xB8B0AA })) })
+    let words = v.style(ui.Style { color: .Some(rgb(if n == 0 && did is .None && !s.find.busy { hue.warn } else { hue.soft })) })
     v.row("find", ui.Box { h: .Fixed(FIND_H), align: .Center, gap: 8.0, style: look }) { mut v =>
-        draw_query(mut v, "Find in this file", s.find.field) { move change => .FindEdit { change: move change, geo } }
+        draw_query(mut v, hue, "Find in this file", s.find.field) { move change => .FindEdit { change: move change, geo } }
         v.on_key(.Enter, ui.Mods {}, .FindStep { back: false, geo })
         v.on_key(.Enter, ui.Mods { shift: true }, .FindStep { back: true, geo })
         v.on_key(.Down, ui.Mods {}, .FindStep { back: false, geo })
@@ -750,26 +770,26 @@ pub fn draw_find(s: Editor, mut v: ui.View<Msg>, geo: Geo) {
         if s.find_h() > FIND_H { v.on_key(.Tab, ui.Mods {}, .FocusOn(REPLACE())) }
         how_keys(mut v, s.find.how) { how => .FindHow { how, geo } }
         v.text("say", say, words)
-        ui.kit.button(mut v, "back", "Previous", small, .Dark, .FindStep { back: true, geo })
-        ui.kit.button(mut v, "next", "Next", small, .Dark, .FindStep { back: false, geo })
-        draw_how(mut v, s.find.how) { how => .FindHow { how, geo } }
-        if s.locked is .None { ui.kit.button(mut v, "replace", "Replace", ui.kit.ButtonStyle { kind: if s.find_h() > FIND_H { .Secondary } else { .Ghost }, size: .Sm }, .Dark, .ReplaceOpen(geo)) }
-        ui.kit.button(mut v, "close", "Close", small, .Dark, .FindClose)
+        icon_button(mut v, hue, "back", "Previous", "chevron.up", .Plain, .FindStep { back: true, geo })
+        icon_button(mut v, hue, "next", "Next", "chevron.down", .Plain, .FindStep { back: false, geo })
+        draw_how(mut v, hue, s.find.how) { how => .FindHow { how, geo } }
+        if s.locked is .None { button(mut v, hue, "replace", "Replace", if s.find_h() > FIND_H { .On } else { .Plain }, .ReplaceOpen(geo)) }
+        icon_button(mut v, hue, "close", "Close", "xmark", .Quiet, .FindClose)
     }
     if s.find_h() <= FIND_H { return }
     v.row("replace", ui.Box { h: .Fixed(FIND_H), align: .Center, gap: 8.0, style: look }) { mut v =>
-        draw_query(mut v, "Replace with", s.find.with) { move change => .ReplaceEdit(move change) }
+        draw_query(mut v, hue, "Replace with", s.find.with) { move change => .ReplaceEdit(move change) }
         v.on_key(.Enter, ui.Mods {}, .Replace { all: false, geo })
         v.on_key(.Enter, ui.Mods { cmd: true }, .Replace { all: true, geo })
         v.on_key(.Escape, ui.Mods {}, .FindClose)
-        ui.kit.button(mut v, "one", "Replace", ui.kit.ButtonStyle { size: .Sm }, .Dark, .Replace { all: false, geo })
-        ui.kit.button(mut v, "all", "Replace all", ui.kit.ButtonStyle { size: .Sm }, .Dark, .Replace { all: true, geo })
+        button(mut v, hue, "one", "Replace", .Plain, .Replace { all: false, geo })
+        button(mut v, hue, "all", "Replace all", .Plain, .Replace { all: true, geo })
     }
 }
 
 /// The switches for how to read a search.
-pub fn draw_how(mut v: ui.View<Msg>, how: How, send: |How| -> Msg) {
-    for (key, label, on, to) in hows(how) { ui.kit.button(mut v, key, label, ui.kit.ButtonStyle { kind: if on { .Secondary } else { .Ghost }, size: .Sm }, .Dark, send(to)) }
+pub fn draw_how(mut v: ui.View<Msg>, hue: Hues, how: How, send: |How| -> Msg) {
+    for (key, label, on, to) in hows(how) { button(mut v, hue, key, label, if on { .On } else { .Plain }, send(to)) }
 }
 
 /// Their shortcuts, Cmd+Option+C and Cmd+Option+R, for the box that was just drawn.
@@ -782,10 +802,12 @@ fn hows(how: How) -> [(str, str, bool, How); 2] {
 }
 
 /// A box to type a search in, as wide as there's room for. Keys can be added to it afterwards.
-pub fn draw_query(mut v: ui.View<Msg>, label: str, field: ui.TextField, send: |move ui.FieldChange| -> Msg) {
+pub fn draw_query(mut v: ui.View<Msg>, hue: Hues, label: str, field: ui.TextField, send: |move ui.FieldChange| -> Msg) {
+    // The hint in an empty box takes the box's color, and shouldn't look like something typed.
+    let words = if field.value == "" { hue.quiet } else { hue.text }
     let box = v.style(ui.Style {
         pad: ui.Insets.xy(10.0, 6.0), radius: 6.0, focus_for: v.scope_id().child("query")
-        bg: .Some(rgb(0x0F0E10)), color: .Some(rgb(0xF4EFEA)), border_w: 1.0, border: .Some(rgb(0x3A343C))
+        bg: .Some(rgb(hue.page)), color: .Some(rgb(words)), border_w: 1.0, border: .Some(rgb(hue.edge))
     })
     v.text_field("query", label, field, ui.FieldSpec { h: .Fixed(30.0), style: box }, send)
 }
