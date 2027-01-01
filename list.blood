@@ -38,7 +38,7 @@ fn draw_link(mut v: ui.View<Msg>, hue: Hues, key: str, label: str, symbol: str, 
         v.decorative()
         let words = v.style(ui.Style { color: .Some(rgb(hue.soft)), font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
         v.text_box("label", label, if fill { .Fill } else { .Hug }, .Hug, words)
-        if hint is .Some(keys) { v.text("hint", keys, v.style(ui.Style { color: .Some(rgb(hue.quiet)), font: ui.Font.sized(11.0, ui.FACE_REGULAR) })) }
+        if hint is .Some(mac) { v.text("hint", spell(mac), v.style(ui.Style { color: .Some(rgb(hue.quiet)), font: ui.Font.sized(11.0, ui.FACE_REGULAR) })) }
     }
 }
 
@@ -80,7 +80,7 @@ pub fn draw_list(a: App, mut v: ui.View<Msg>, hue: Hues, geo: Geo, width: f32) {
             .Blur => .Send(.ListFocus(false))
             .Key { key, .. } if window_key(key, ev.mods) => .Pass
             // Saving, undo and the other shortcuts still mean the file on screen.
-            .Key { key, .. } if ev.mods.cmd => .Send(.Key { key, mods: ev.mods, geo })
+            .Key { key, .. } if ev.mods.cmd => { let (key, mods) = mac_key(key, ev.mods); .Send(.Key { key, mods, geo }) }
             .Key { key: .F { n }, .. } => .Send(.Key { key: .F { n }, mods: ev.mods, geo })
             .Key { key: .Tab, .. } => .Pass
             .Key { key, .. } => .Send(.ListKey { key, geo, h: height })
@@ -103,12 +103,13 @@ pub fn draw_list(a: App, mut v: ui.View<Msg>, hue: Hues, geo: Geo, width: f32) {
 /// Shortcuts that belong to the window, whichever part has the keyboard.
 pub fn window_key(key: ui.KeyIn, mods: ui.Mods) -> bool {
     if key is .F { n: 3 } || key is .F { n: 7 } { return true }
-    if mods.ctrl && key is .Tab { return true }
+    if (mods.ctrl || (mods.cmd && !MAC)) && key is .Tab { return true }
+    if !MAC && mods.cmd && (key is .PageUp || key is .PageDown || key is .Char { ch: 'h' }) { return true }
     if mods.cmd && mods.opt && (key is .Left || key is .Right) { return true }
     let .Char { ch } = key else { return false }
-    if mods.ctrl && mods.shift && (ch == 'g' || ch == 'G') { return true }
+    if mods == ctrl_and(true) && (ch == 'g' || ch == 'G') { return true }
     if !mods.cmd { return false }
-    match ch { 'b' | 'o' | 'f' | 'F' | 'g' | 'G' | 'p' | '[' | ']' | '{' | '}' | 'w' | ',' | '=' | '+' | '-' | '_' | '0' => true, '1' | '2' | '3' | '4' | '5' | '6' | '7' | '8' | '9' => true, 'e' | 'E' | 'h' | 'H' | 't' | 'T' => mods.shift, 's' => mods.opt, _ => false }
+    match ch { 'b' | 'o' | 'O' | 'f' | 'F' | 'g' | 'G' | 'p' | '[' | ']' | '{' | '}' | 'w' | ',' | '=' | '+' | '-' | '_' | '0' => true, '1' | '2' | '3' | '4' | '5' | '6' | '7' | '8' | '9' => true, 'e' | 'E' | 'h' | 'H' | 't' | 'T' => mods.shift, 's' => mods.opt, _ => false }
 }
 
 fn draw_row(a: App, row: Row, ix: u64, picked: bool, mut v: ui.View<Msg>, hue: Hues, geo: Geo) {
@@ -153,7 +154,7 @@ fn draw_row(a: App, row: Row, ix: u64, picked: bool, mut v: ui.View<Msg>, hue: H
                     v.spacer("arrow", .Fixed(10.0), .Fixed(1.0))
                     draw_icon(mut v, hue, item.name)
                 }
-                v.text_box("name", item.name, .Fill, .Hug, v.style(ui.Style { color: .Some(rgb(if mark == "" || item.folder { hue.name } else { color })) }))
+                v.text_box("name", item.name, .Fill, .Hug, v.style(ui.Style { color: .Some(rgb(if mark == "" || item.folder { hue.name } else { color })), font: ui.Font.sized(13.0, face_for(item.name, ui.FACE_REGULAR)) }))
                 if mark != "" { v.text("mark", mark, v.style(ui.Style { color: .Some(rgb(color)), font: ui.Font.sized(11.5, ui.FACE_SEMIBOLD) })) }
             }
         }

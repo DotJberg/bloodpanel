@@ -120,7 +120,7 @@ test "every menu item's shortcut does something" {
         let _ = scene.step_with(a, mut shell, ui.OutlineText {}, draw)
         let code: ui.KeyIn = if key == F7 { .F { n: 7 } } else if key == F8 { .F { n: 8 } } else { .Char { ch: std.text.Char.check(key) ?? ' ' } }
         a.note = ""
-        scene.input_with(mut a, .Key { key: code, mods: ui.Mods { cmd: mods & CMD > 0, shift: mods & SHIFT > 0, opt: mods & OPT > 0, ctrl: mods & CTRL > 0 } }, draw) { mut a, move _msg, move cmds => a.note = "did"; move cmds }
+        scene.input_with(mut a, .Key { key: code, mods: if mods & CTRL > 0 { ctrl_and(mods & SHIFT > 0) } else { ui.Mods { cmd: mods & CMD > 0, shift: mods & SHIFT > 0, opt: mods & OPT > 0 } } }, draw) { mut a, move _msg, move cmds => a.note = "did"; move cmds }
         if a.note == "" { idle.push("$name, ") }
     }
     assert idle == ""

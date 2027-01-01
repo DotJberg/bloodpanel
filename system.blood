@@ -1,0 +1,223 @@
+/// What differs between the Mac and the rest: names and places of keys, fonts, settings, and the
+/// system's own dialogs. Everything outside this file says it the Mac's way.
+namespace bloodpanel
+
+/// Windows isn't tried yet, and gets what Linux has.
+pub const MAC: bool = std.os.target() is .MacOs
+
+/// Changes `⇧⌘F` at the end of a label to what's printed on other keyboards: `Ctrl+Shift+F`.
+pub fn spell(label: str) -> str { if MAC { label.clone() } else { spelled(label) } }
+
+fn spelled(label: str) -> str {
+    let out = label.clone()
+    let names = ""
+    // In this order, whatever order the Mac has them in.
+    for (sign, name) in [("\u{2318}", "Ctrl+"), ("\u{2325}", "Alt+"), ("\u{21E7}", "Shift+")] {
+        if !out.contains(sign) { continue }
+        names.push(name)
+        out = out.replace(sign, "")
+    }
+    if names == "" { return out }
+    // The key itself is what comes after the last two spaces, or all of it.
+    let gap: Option<u64> = try out.find("  ")
+    let at = if gap is .Some(i) { i + 2 } else { 0 }
+    "${out[0..at]}$names${out[at..out.len()]}"
+}
+
+/// A key and what's held down, as the same thing is pressed on a Mac. Ctrl already counts as Cmd here,
+/// but it moves by words, and Home and End go to both ends of the text.
+pub fn mac_key(key: ui.KeyIn, mods: ui.Mods) -> (ui.KeyIn, ui.Mods) {
+    if MAC || !mods.cmd { return (key, mods) }
+    match key {
+        .Left | .Right | .Backspace | .Delete => (key, ui.Mods { cmd: false, opt: true, ..mods })
+        .Home => (.Up, mods)
+        .End => (.Down, mods)
+        .Char { ch } if ch == 'y' || ch == 'Y' => (.Char { ch: 'z' }, ui.Mods { shift: true, ..mods })
+        _ => (key, mods)
+    }
+}
+
+/// The Mac's Ctrl, for the few shortcuts that use it there.
+pub fn ctrl_and(shift: bool) -> ui.Mods { ui.Mods { ctrl: MAC, cmd: !MAC, shift } }
+
+/// How far the wheel goes. Shift makes it go sideways, which the Mac does by itself.
+pub fn wheel(dx: f32, dy: f32, shift: bool) -> (f32, f32) { if shift && !MAC && dx == 0.0 { (dy, 0.0) } else { (dx, dy) } }
+
+/// A font for Chinese, Japanese and Korean. The Mac finds one by itself.
+pub const FACE_WIDE: u8 = ui.FACE_USER + 1
+
+/// The font to draw `text` with, which is `face` unless that can't have all of it.
+pub fn face_for(text: str, face: u8) -> u8 {
+    if MAC { return face }
+    for i in 0..text.len() {
+        // Nothing that starts with less than this is one of them.
+        if text.byte(i) < 0xE1 || !text.is_char_boundary(i) { continue }
+        let c: u32 = std.text.decode_char(text, i).c
+        if (c >= 0x2E80 && c < 0xA4D0) || (c >= 0xAC00 && c < 0xD7B0) || (c >= 0xF900 && c < 0xFB00) || (c >= 0xFF00 && c < 0xFFF0) || (c >= 0x20000 && c < 0x32000) || (c >= 0x1100 && c < 0x1200) { return FACE_WIDE }
+    }
+    face
+}
+
+/// Where the italics and the font for Chinese, Japanese and Korean are. Empty when there's none.
+fn font_files() -> [(u8, str); 2] needs { std.sys.Process } {
+    // The Mac won't hand out the italics of its own font, and this is close to it.
+    if MAC { return [(FACE_SLANT, "HelveticaNeue-Italic"), (FACE_WIDE, "")] }
+    [(FACE_SLANT, font_file("sans-serif:italic")), (FACE_WIDE, font_file("sans-serif:charset=65e5"))]
+}
+
+/// Asks Fontconfig, which knows what people chose, because `ui` only takes a font's name or its file.
+fn font_file(what: str) -> str needs { std.sys.Process } { said_by("fc-match", ["--format", "%{file}", what.clone()]) ?? "" }
+
+/// What a program prints, when it's there and all goes well.
+fn said_by(program: str, args: [str]) -> Option<str> needs { std.sys.Process } {
+    let cmd = std.sys.command(program)
+    for arg in args { std.sys.arg(mut cmd, arg) }
+    let ran: Option<std.sys.Output> = try std.sys.Process.run_status(cmd)
+    if ran is .Some(done) && done.status is .Code { code: 0 } { .Some(done.stdout.clone()) } else { .None }
+}
+
+/// The file with the settings, and the one that changes when the system's theme does. `config` and
+/// `desktop` are what Linux says about itself in `XDG_CONFIG_HOME` and `XDG_CURRENT_DESKTOP`.
+fn places(home: str, config: str, desktop: str) -> (str, str) {
+    if MAC { return ("$home/Library/Application Support/BloodPanel/settings.json", "$home/Library/Preferences/.GlobalPreferences.plist") }
+    // A path that isn't a full one has to be ignored.
+    let dir = if config.starts_with("/") { config.clone() } else { "$home/.config" }
+    ("$dir/bloodpanel/settings.json", if desktop.contains("KDE") { "$dir/kdeglobals" } else { "$dir/dconf/user" })
+}
+
+/// Whether the system is set to light. `file` is the second of `places`. Nothing when it doesn't say.
+fn is_light(file: str) -> Option<bool> needs { std.sys.Fs, std.sys.Process } {
+    if !MAC && !file.ends_with("/kdeglobals") {
+        return if said_by("gsettings", ["get", "org.gnome.desktop.interface", "color-scheme"]) is .Some(said) { .Some(!said.contains("dark")) } else { .None }
+    }
+    let read: Option<Vec<u8>> = try std.sys.Fs.read(file)
+    let .Some(bytes) = read else { return .None }
+    .Some(light_in(std.text.from_utf8_lossy(bytes)))
+}
+
+/// The Mac's setting is only there when it's dark. The number before its name is its length, which
+/// tells it from longer names that start the same. KDE names its colors, such as `BreezeDark`.
+fn light_in(text: str) -> bool {
+    if MAC { return !text.contains("\u{13}AppleInterfaceStyle") }
+    for line in text.split("\n") { if line.starts_with("ColorScheme=") { return !line.contains("Dark") } }
+    true
+}
+
+/// Asks for a file or a folder with the desktop's own dialog, and waits for the answer. Empty when
+/// someone changed their mind, and nothing when there's no such dialog. Linux has none that takes both.
+fn ask_for(folder: bool) -> Option<str> needs { std.sys.Process } {
+    for (program, args) in [
+        ("zenity", ["--file-selection", if folder { "--directory" } else { "--title=Open file" }, if folder { "--title=Open folder" } else { "" }])
+        ("kdialog", [if folder { "--getexistingdirectory" } else { "--getopenfilename" }, ".", ""])
+    ] {
+        let cmd = std.sys.command(program)
+        for arg in args { if arg != "" { std.sys.arg(mut cmd, arg) } }
+        let ran: Option<std.sys.Output> = try std.sys.Process.run_status(cmd)
+        let .Some(done) = ran else { continue }
+        match done.status {
+            .Code { code: 0 } => return .Some(if done.stdout.ends_with("\n") { done.stdout[0..done.stdout.len() - 1].clone() } else { done.stdout.clone() })
+            .Code { code: 1 } => return .Some("")
+            _ => ()
+        }
+    }
+    .None
+}
+
+/// Opens a web address in the browser. The address is checked first, and never seen by a shell.
+fn browse(url: str) -> bool needs { ui.desktop.Host, std.sys.Process } {
+    if MAC { return (try ui.desktop.open_url(url)) is .Ok(_) }
+    (try ui.desktop.validate_open_url(url)) is .Ok(_) && start("xdg-open", url)
+}
+
+/// Starts a program that goes on when this one ends.
+fn start(program: str, arg: str) -> bool needs { std.sys.Process } {
+    let cmd = std.sys.command("/bin/sh")
+    // The shell leaves it running and ends straight away.
+    for part in ["-c", "command -v \"$0\" >/dev/null || exit 1; \"$0\" \"$1\" >/dev/null 2>&1 &", program.clone(), arg.clone()] { std.sys.arg(mut cmd, part) }
+    cmd.stdout = .Null
+    cmd.stderr = .Null
+    let ran: Option<std.sys.Output> = try std.sys.Process.run_status(cmd)
+    ran is .Some(done) && done.status is .Code { code: 0 }
+}
+
+extern service Libc {
+    fn unsetenv(name: std.ffi.CStr) -> i32 = "unsetenv";
+}
+
+/// GNOME gives a Wayland window no title bar, and `ui` can't draw or drag its own, so there would be
+/// no way to move or close it. Through X11, which GNOME also runs, it gets a normal one.
+fn choose_display() needs { std.sys.Env, Libc } {
+    if MAC || !(std.sys.Env.var_non_empty("DISPLAY") is .Some(_)) { return }
+    if (std.sys.Env.var_non_empty("XDG_CURRENT_DESKTOP") ?? "").contains("GNOME") { let _ = Libc.unsetenv(c"WAYLAND_DISPLAY") }
+}
+
+// The Mac's icons are its own (SF Symbols). `ui` has letters in their place on Linux, and a dot for
+// most of them, so these are drawn here instead.
+
+/// Lines through points on a 16 x 16 grid, with `|` between them. `o` is a circle around a point, and
+/// `.` a filled one.
+fn lines_for(symbol: str) -> str {
+    match symbol {
+        "sidebar.left" => "2,3 14,3 14,13 2,13 2,3|6,3 6,13"
+        "magnifyingglass" => "o7,7,4.3|10.2,10.2 14,14"
+        "chevron.up" => "3.5,10.5 8,5.5 12.5,10.5"
+        "chevron.down" => "3.5,5.5 8,10.5 12.5,5.5"
+        "chevron.left" => "10.5,3.5 5.5,8 10.5,12.5"
+        "chevron.right" => "5.5,3.5 10.5,8 5.5,12.5"
+        "xmark" => "3.5,3.5 12.5,12.5|12.5,3.5 3.5,12.5"
+        "circle.fill" => ".8,8,5.5"
+        "gearshape" => "o8,8,2|o8,8,4.8|8,1.2 8,3.2|8,12.8 8,14.8|1.2,8 3.2,8|12.8,8 14.8,8|3.2,3.2 4.6,4.6|11.4,11.4 12.8,12.8|12.8,3.2 11.4,4.6|4.6,11.4 3.2,12.8"
+        "folder" | "folder.fill" => "1.5,13 1.5,3.5 6,3.5 7.5,5.5 14.5,5.5 14.5,13 1.5,13"
+        "arrow.2.squarepath" => "2,7.5 2,5 12.5,5|9.8,2.3 12.5,5 9.8,7.7|14,8.5 14,11 3.5,11|6.2,8.3 3.5,11 6.2,13.7"
+        "plus.forwardslash.minus" => "5,2 5,8|2,5 8,5|13,2.5 3,13.5|9,12 14,12"
+        "arrow.triangle.branch" => "o4,3.5,1.7|o4,12.5,1.7|o12,5,1.7|4,5.2 4,10.8|12,6.7 12,8.3 4,10"
+        "curlybraces" => "6,2 4.5,3 4.5,6.5 3,8 4.5,9.5 4.5,13 6,14|10,2 11.5,3 11.5,6.5 13,8 11.5,9.5 11.5,13 10,14"
+        "tablecells" => "2,3 14,3 14,13 2,13 2,3|2,6.3 14,6.3|2,9.7 14,9.7|6.5,3 6.5,13"
+        "chevron.left.forwardslash.chevron.right" => "4.5,4.5 1,8 4.5,11.5|11.5,4.5 15,8 11.5,11.5|9.5,3 6.5,13"
+        "terminal" => "1.5,3 14.5,3 14.5,13 1.5,13 1.5,3|4,6 6.5,8 4,10|8,10.5 11.5,10.5"
+        "photo" => "1.5,3 14.5,3 14.5,13 1.5,13 1.5,3|1.5,11.5 6,7.5 9,10.5 11,8.5 14.5,11.5|o10.5,5.8,0.9"
+        "film" => "1.5,3 14.5,3 14.5,13 1.5,13 1.5,3|4.5,3 4.5,13|11.5,3 11.5,13|1.5,8 4.5,8|11.5,8 14.5,8"
+        "lock" => "3.5,7 12.5,7 12.5,14 3.5,14 3.5,7|5.5,7 5.5,4 7,2.2 9,2.2 10.5,4 10.5,7"
+        "hammer" => "2.5,13.5 8.8,7.2|6.5,4.8 9.3,2 14,6.7 11.2,9.5 6.5,4.8"
+        "checkmark.seal" => "o8,8,6|5.2,8.2 7.3,10.3 11,6"
+        "paintbrush" => "14,2 7.5,8.5|7,9 4,9.5 2.5,13.5 6.5,12.5 7,9"
+        "cylinder.split.1x2" => "2.5,3.5 4.5,2 11.5,2 13.5,3.5 11.5,5 4.5,5 2.5,3.5 2.5,12.5 4.5,14 11.5,14 13.5,12.5 13.5,3.5|2.5,8 4.5,9.5 11.5,9.5 13.5,8"
+        "drop.fill" => "8,1.5 11.5,7 12.2,9.7 11,12.6 8,13.8 5,12.6 3.8,9.7 4.5,7 8,1.5|.8,9.7,3.8|8,4 8,7"
+        "waveform" => "2,7 2,9|5,4.5 5,11.5|8,2 8,14|11,4.5 11,11.5|14,7 14,9"
+        "doc.text" | "doc.richtext" => "3.5,1.5 9.5,1.5 12.5,4.5 12.5,14.5 3.5,14.5 3.5,1.5|6,6 8,6|6,8.5 10,8.5|6,11 10,11"
+        "doc.zipper" => "3.5,1.5 9.5,1.5 12.5,4.5 12.5,14.5 3.5,14.5 3.5,1.5|7,3 7,4|8.5,5 8.5,6|7,7 7,8|8.5,9 8.5,10"
+        _ => "3.5,1.5 9.5,1.5 12.5,4.5 12.5,14.5 3.5,14.5 3.5,1.5|9.5,1.5 9.5,4.5 12.5,4.5"
+    }
+}
+
+fn numbers_in(text: str) -> Vec<f32> {
+    let out: Vec<f32> = []
+    for part in text.split(",") { out.push((std.num.parse_f64(part) ?? 0.0).to_f32()) }
+    out
+}
+
+/// Draws an icon about as big as the Mac draws one of `size`, in the middle of its box.
+fn draw_symbol(mut v: ui.View<Msg>, key: str, symbol: str, box: f32, size: f32, ink: ui.Color) {
+    let one = size * 1.15 / 16.0
+    let edge = box / 2.0 - one * 8.0
+    v.canvas_static(key, ui.Size { w: box, h: box }) { mut c =>
+        let line = ui.canvas.StrokeStyle { width: 1.2, ink, caps: ui.CAP_ROUND }
+        for part in lines_for(symbol).split("|") {
+            if part.starts_with("o") || part.starts_with(".") {
+                let n = numbers_in(part[1..part.len()])
+                let full = part.starts_with(".")
+                // A filled circle is a ring with no hole left in it.
+                let (r, width) = if full { (n[2] * one / 2.0, n[2] * one) } else { (n[2] * one, line.width) }
+                c.arc(ui.canvas.Pt.new(edge + n[0] * one, edge + n[1] * one), r, 0.0, 6.2831855, ui.canvas.StrokeStyle { width, ..line })
+                continue
+            }
+            let last: Option<ui.canvas.Pt> = .None
+            for spot in part.split(" ") {
+                let n = numbers_in(spot)
+                let to = ui.canvas.Pt.new(edge + n[0] * one, edge + n[1] * one)
+                if last is .Some(from) { c.line(from, to, line) }
+                last = .Some(to)
+            }
+        }
+    }
+}

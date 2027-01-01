@@ -25,7 +25,7 @@ pub struct Saving { pub files: Vec<str> = [], pub at: u64 = 0, pub failed: Vec<s
 @derive(Copy, Eq)
 pub enum Side { Files, Changes }
 
-/// What to ask for. Only macOS can ask for either one.
+/// What to ask for. Only macOS can ask for either one, and elsewhere that means a file.
 @derive(Copy, Eq)
 pub enum Pick { File, Folder, Either }
 
@@ -73,10 +73,11 @@ pub struct App {
     pub tip: Option<Tip> = .None
     /// Set once the window has drawn its first frame.
     pub icons: bool = false
-    /// Whether the Mac is set to light, from `mac_prefs`, which is where macOS keeps that.
-    pub mac_light: bool = false
-    pub mac_prefs: str = ""
-    pub mac_stamp: Option<Stamp> = .None
+    /// Whether the system is set to light, and the file that changes when that does.
+    pub system_light: bool = false
+    pub system_file: str = ""
+    /// Nothing until it's been looked at once.
+    pub system_stamp: Option<Option<Stamp>> = .None
     /// The file that remembers the settings. Empty when nothing should be remembered.
     pub settings: str = ""
     pub list_w: f32 = 260.0

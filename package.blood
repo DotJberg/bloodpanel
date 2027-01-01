@@ -11,6 +11,7 @@ Package {
         Dep { name: "ui.desktop", source: .Blood, allow_ffi: true }
         Dep { name: "md", source: .Blood }
         Dep { name: "image", source: .Blood }
+        Dep { name: "svg", source: .Blood }
         Dep { name: "syntax", source: .Blood }
         Dep { name: "git", source: .Blood, caps: [.Env, .Fs] }
         Dep { name: "diff", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_diff_abi_version", "blood_diff_lines", "blood_diff_patch", "blood_diff_unified", "blood_differ_free", "blood_differ_lines", "blood_differ_new", "blood_differ_unified", "blood_edit_find", "blood_edit_replace"] }
@@ -26,6 +27,6 @@ Package {
     ]
     // For `std.os.save_atomic`, which keeps permissions and survives a power cut, and to wake the
     // window when Git status is ready.
-    // The rest is for the Mac's menu bar.
-    ffi: Ffi { symbols: ["blood_ui_post_event", "bloodpanel_menu_pick", "objc_getClass", "objc_msgSend", "sel_registerName", "class_addMethod"] }
+    // `unsetenv` is for GNOME, see `system.blood`. The rest is for the Mac's menu bar.
+    ffi: Ffi { symbols: ["blood_ui_post_event", "unsetenv", "bloodpanel_menu_pick", "objc_getClass", "objc_msgSend", "sel_registerName", "class_addMethod"] }
 }

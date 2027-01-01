@@ -85,10 +85,11 @@ pub fn draw_table(s: Editor, mut v: ui.View<Msg>, hue: Hues, at: Layout) {
             }
             .Wheel { dx, dy, precise } => {
                 let k: f32 = if precise { 1.0 } else { geo.row() * 3.0 }
+                let (dx, dy) = wheel(dx, dy, ev.mods.shift)
                 .Send(.Wheel { dx: dx * k, dy: dy * k, geo })
             }
             .Key { key, .. } if window_key(key, ev.mods) => .Pass
-            .Key { key, .. } => .Send(.Key { key, mods: ev.mods, geo })
+            .Key { key, .. } => { let (key, mods) = if key is .Left || key is .Right { (key, ev.mods) } else { mac_key(key, ev.mods) }; .Send(.Key { key, mods, geo }) }
             .Text { text } => .Send(.Type { text: text.clone(), geo })
             _ => .Pass
         }

@@ -564,12 +564,13 @@ fn App.save_more(mut a: App) -> bool needs { std.sys.Fs, std.os.Libc } {
     job.closing
 }
 
-/// Reads the settings from last time, and what the Mac is set to. `home` is the person's own folder.
-// ponytail: only knows where macOS keeps these, add the folders for Windows and Linux when they're supported
-pub fn App.read_settings(mut a: App, home: str) needs { std.sys.Fs } {
+/// Reads the settings from last time, and what the system is set to. `home` is the person's own folder,
+/// and the rest is for `places`.
+pub fn App.read_settings(mut a: App, home: str, config: str = "", desktop: str = "") needs { std.sys.Fs, std.sys.Process } {
     a.home = home.clone()
-    a.mac_prefs = "$home/Library/Preferences/.GlobalPreferences.plist"
-    a.settings = "$home/Library/Application Support/BloodPanel/settings.json"
+    let (settings, system) = places(home, config, desktop)
+    a.settings = move settings
+    a.system_file = move system
     a.read_recent()
     let saved: Option<Vec<u8>> = try std.sys.Fs.read(a.settings)
     if saved is .Some(bytes) {
@@ -582,19 +583,19 @@ pub fn App.read_settings(mut a: App, home: str) needs { std.sys.Fs } {
         if size is .Some(pt) { a.zoom(pt.to_f32()) }
         a.theme = if text.contains("\"theme\": \"light\"") { .Light } else if text.contains("\"theme\": \"dark\"") { .Dark } else { .System }
     }
-    a.check_mac()
+    a.check_system()
 }
 
-/// Notices when the Mac switches between light and dark. The setting is only in the file when it's
-/// dark. The number before the name is its length, which tells it from longer names that start the same.
-fn App.check_mac(mut a: App) needs { std.sys.Fs } {
-    if a.mac_prefs == "" { return }
-    let now = stamp_of(a.mac_prefs)
-    if now == a.mac_stamp { return }
-    let read: Option<Vec<u8>> = try std.sys.Fs.read(a.mac_prefs)
-    let .Some(bytes) = read else { return }
-    a.mac_stamp = now
-    a.mac_light = !std.text.from_utf8_lossy(bytes).contains("\u{13}AppleInterfaceStyle")
+/// Notices when the system switches between light and dark.
+fn App.check_system(mut a: App) needs { std.sys.Fs, std.sys.Process } {
+    if a.system_file == "" { return }
+    let now = stamp_of(a.system_file)
+    if a.system_stamp == .Some(now) { return }
+    let light = is_light(a.system_file)
+    // The Mac always has an answer, so look again. Elsewhere there may be nothing to ask.
+    if MAC && light is .None { return }
+    a.system_stamp = .Some(now)
+    a.system_light = light ?? false
 }
 
 fn App.save_settings(mut a: App) needs { std.sys.Fs } {
@@ -607,7 +608,7 @@ fn App.save_settings(mut a: App) needs { std.sys.Fs } {
 }
 
 /// Carries out whatever the last message asked for.
-pub fn App.perform(mut a: App, mut cmds: ui.Cmds<Msg>, host: u64) needs { ui.WindowHost, std.sys.Fs, std.os.Libc } {
+pub fn App.perform(mut a: App, mut cmds: ui.Cmds<Msg>, host: u64) needs { ui.WindowHost, std.sys.Fs, std.sys.Process, std.os.Libc } {
     match std.mem.take(mut a.todo) {
         .Some(.Open { path, diff, to }) => a.show(path, diff, to)
         .Some(.Follow { path, part, to }) => a.show_link(path, part, to)
@@ -617,7 +618,7 @@ pub fn App.perform(mut a: App, mut cmds: ui.Cmds<Msg>, host: u64) needs { ui.Win
         .Some(.Swap) => a.swap_ticked()
         .Some(.SaveAll(closing)) => if a.save_all(closing) { a.close_next(mut cmds) }
         .Some(.SaveSettings) => a.save_settings()
-        .Some(.LookAround) => { a.check_mac(); a.check_pictures() }
+        .Some(.LookAround) => { a.check_system(); a.check_pictures() }
         .Some(.SaveMore) => if a.save_more() { a.close_next(mut cmds) }
         _ => ()
     }

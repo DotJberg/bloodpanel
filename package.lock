@@ -134,6 +134,16 @@ Lock {
       path: "pkg/snappy"
     }
     LockedDep {
+      name: "svg"
+      url: "https://github.com/anomalyco/blood.git"
+      version: "0.1.0"
+      ref: "refs/tags/v0.0.28"
+      commit: "c3b7430d145ebedb7248e0b92a86780d14c8c211"
+      hash: "blake3:5ee21768b83a1cb0bb872e4c9e760b6f643046e1680d5305a94e363dd00c23ac"
+      path: "pkg/svg"
+      deps: ["color", "xml"]
+    }
+    LockedDep {
       name: "syntax"
       url: "https://github.com/anomalyco/blood.git"
       version: "0.1.0"

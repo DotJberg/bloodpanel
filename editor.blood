@@ -31,7 +31,7 @@ pub enum Todo {
     SaveAll(bool)
     SaveMore
     SaveSettings
-    /// See whether the Mac's theme or a picture on the page changed.
+    /// See whether the system's theme or a picture on the page changed.
     LookAround
     /// Read the folders shown in the file list again.
     List

@@ -1,6 +1,6 @@
 /// What the Mac's menu bar has besides the standard menus. Every item presses its own shortcut, so a
 /// menu can't do anything different from the keyboard.
-// ponytail: only the Mac has one bar for every window, leave this out on Windows and Linux when they're supported
+// Only the Mac has one bar for every window, so Windows and Linux leave this out.
 namespace bloodpanel
 
 /// What's held down with a key, the way the window counts it.
@@ -73,6 +73,8 @@ priv fn mac_text(text: str) -> u64 needs { Menus } {
 /// Adds the menus to the bar that the window came with: the program's own menu, Edit, View and Window.
 /// The Mac looks for what an item does in the program itself when it isn't told where.
 pub fn add_menus(host: u64) needs { Menus } {
+    // Written out, so that none of these calls end up in a program for another system.
+    if !(std.os.target() is .MacOs) { return }
     let program = Menus.class(c"NSApplication")
     if !Menus.add_method(program, Menus.sel(c"bloodPanelPick:"), Menus.pick_fn(), c"v@:@") { return }
     let bar = Menus.ask(Menus.ask(program, Menus.sel(c"sharedApplication")), Menus.sel(c"mainMenu"))

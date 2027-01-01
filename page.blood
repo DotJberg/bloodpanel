@@ -11,8 +11,6 @@ const PAPER_BYTES: u64 = 4_194_304
 const STEP_IN: f32 = 26.0
 /// Registered in `main.blood`, since the system's own faces have no italics.
 pub const FACE_SLANT: u8 = ui.FACE_USER
-/// macOS won't hand out the italics of its own font, and this is close to it.
-pub const ITALICS: str = "HelveticaNeue-Italic"
 
 /// The fonts on a page: size, face, and the height of a line of it.
 const FONTS: [(f32, u8, f32); 12] = [
@@ -614,7 +612,7 @@ fn Ruler.learn(mut r: Ruler, page: Editor, paper: Paper) needs { ui.WindowHost }
             let next = std.text.next_grapheme(text, at)
             let key = ruler_key(run.font, text, at, next)
             if r.host != 0 && !r.other.contains(key) {
-                r.other.insert(key, ui.WindowHost.measure_text(r.host, text[at..next], size, face.to_u64(), ""))
+                r.other.insert(key, ui.WindowHost.measure_text(r.host, text[at..next], size, face_for(text[at..next], face).to_u64(), ""))
             }
             at = next
         }
@@ -1097,7 +1095,7 @@ pub fn draw_page(s: Editor, r: Ruler, mut v: ui.View<Msg>, hue: Hues, geo: Geo) 
                     let word = b.end
                     while word > b.from && (text.byte(word - 1) == ' ' || text.byte(word - 1) == 9) { word -= 1 }
                     let color = if run.ink is .Tone(tone) { ink(hue, tone) } else { rgb(shade(hue, run.ink)) }
-                    let _ = v.paint_text(text[b.from..word], ui.PaintText { at: ui.Rect.new(left + b.x, y + b.drop, b.w + pt, tall), color, font: ui.Font.sized(pt, face) })
+                    let _ = v.paint_text(text[b.from..word], ui.PaintText { at: ui.Rect.new(left + b.x, y + b.drop, b.w + pt, tall), color, font: ui.Font.sized(pt, face_for(text[b.from..word], face)) })
                     let across = if b.end == run.end { b.w } else { b.all }
                     if run.link > 0 { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(left + b.x, y + b.drop + tall / 2.0 + pt * 0.5, across, 1.0), fill: rgb(hue.edge) }) }
                     if run.cut { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(left + b.x, y + b.drop + tall / 2.0 + 1.0, across, 1.0), fill: color }) }
@@ -1125,7 +1123,7 @@ pub fn draw_page(s: Editor, r: Ruler, mut v: ui.View<Msg>, hue: Hues, geo: Geo) 
                 .Send(.Wheel { dx: dx * k, dy: dy * k, geo })
             }
             .Key { key, .. } if window_key(key, ev.mods) => .Pass
-            .Key { key, .. } => .Send(.Key { key, mods: ev.mods, geo })
+            .Key { key, .. } => { let (key, mods) = mac_key(key, ev.mods); .Send(.Key { key, mods, geo }) }
             .Text { text } => .Send(.Type { text: text.clone(), geo })
             _ => .Pass
         }

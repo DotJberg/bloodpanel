@@ -319,7 +319,7 @@ test "the keyboard moves through the file list, opens files and folds folders" {
     keys(mut a, [.End])
     assert a.picked == "f/p/b"
     // What changed has a list of its own.
-    feed_app(mut a, [.Key { key: .Char { ch: 'g' }, mods: ui.Mods { ctrl: true, shift: true } }])
+    feed_app(mut a, [.Key { key: .Char { ch: 'g' }, mods: ctrl_and(true) }])
     assert a.side == .Changes
     keys(mut a, [.Up, .Up])
     assert a.picked == "c/p/z/c"
@@ -333,6 +333,7 @@ test "the keyboard moves through the file list, opens files and folds folders" {
     assert a.rows().len() == 1
 }
 
+@target(os: "macos")
 test "the theme follows the Mac, or what was chosen, which is remembered" {
     provide { std.sys.Host, std.os.Libc } {
         let temp = std.r#test.TempDir.with_prefix("bloodpanel")?
@@ -346,7 +347,7 @@ test "the theme follows the Mac, or what was chosen, which is remembered" {
         assert a.hues().page == DARK.page
         // Only the longer name is left once the Mac is set to light.
         std.sys.Fs.write_atomic(prefs, "_\u{10}'AppleInterfaceStyleSwitchesAutomatically")?
-        a.check_mac()
+        a.check_system()
         assert a.hues().page == LIGHT.page
         a.on(.SetTheme(.Dark), mut ui.Cmds.new<Msg>())
         assert a.theme == .Dark && a.todo is .Some(.SaveSettings)
@@ -354,7 +355,7 @@ test "the theme follows the Mac, or what was chosen, which is remembered" {
         a.save_settings()
         let b = App {}
         b.read_settings(home)
-        assert !b.web_images && b.theme == .Dark && b.mac_light && b.hues().page == DARK.page
+        assert !b.web_images && b.theme == .Dark && b.system_light && b.hues().page == DARK.page
     }
 }
 

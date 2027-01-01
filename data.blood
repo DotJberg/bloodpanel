@@ -477,7 +477,7 @@ pub fn Editor.look_again(mut s: Editor, geo: Geo) {
 }
 
 fn Editor.say_read_only(mut s: Editor) {
-    s.bar = .Note(if s.locked is .Some(why) { why.clone() } else { "You can only edit this file as text. Choose Text above, or press Cmd+Shift+V." })
+    s.bar = .Note(if s.locked is .Some(why) { why.clone() } else { "You can only edit this file as text. Choose Text above, or press ${if MAC { "Cmd" } else { "Ctrl" }}+Shift+V." })
 }
 
 fn Editor.data_key(mut s: Editor, key: ui.KeyIn, mods: ui.Mods, geo: Geo) {

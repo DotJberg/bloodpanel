@@ -74,6 +74,11 @@ pub fn develop(from: str, want: f32, out: str) -> Result<(), str> needs { std.sy
     let .Some(bytes) = read else { return .Err("it can't be read") }
     let made: Option<image.Image> = try image.decode(bytes, image.Caps.default())
     let size: Option<(f32, f32)> = .None
+    if made is .None && !MAC {
+        let (pic, shown) = draw_svg(bytes, want)?
+        made = .Some(move pic)
+        size = .Some(shown)
+    }
     if made is .None {
         let drawing = is_svg(bytes)
         if drawing {
@@ -108,6 +113,25 @@ fn fetch(from: str, to: str) -> Result<(), str> needs { std.sys.Process } {
 
 fn is_svg(bytes: [u8]) -> bool { std.text.from_utf8_lossy(bytes[0..std.num.min(bytes.len, 4096)]).contains("<svg") }
 
+/// What `svg` leaves out. A drawing without its words says less than its description, and one without
+/// its styles is all black.
+const NOT_DRAWN: [str; 4] = ["<text", "<style", "<image", "<foreignObject"]
+
+/// Draws an SVG as big as it will show, twice over for sharp screens. Also returns its size in points.
+fn draw_svg(bytes: [u8], want: f32) -> Result<(image.Image, (f32, f32)), str> {
+    if !is_svg(bytes) { return .Err("it isn't a picture") }
+    let text = std.text.from_utf8_lossy(bytes)
+    for part in NOT_DRAWN { if text.contains(part) { return .Err("it has parts that can't be drawn") } }
+    let asked: Option<svg.Viewport> = try svg.probe_svg_viewport(bytes, 0, 0)
+    let .Some(at) = asked else { return .Err("it can't be read") }
+    let (w, h) = (at.width.to_f32(), at.height.to_f32())
+    if w < 1.0 || h < 1.0 { return .Err("it has no size") }
+    let wide = std.num.min(std.num.min(std.num.max(w, want) * 2.0, PICTURE_W.to_f32()), PICTURE_H.to_f32() * w / h)
+    let drawn: Option<svg.Surface> = try svg.render(bytes, std.num.max(wide, 1.0).to_u64(), 0)
+    let .Some(s) = move drawn else { return .Err("it can't be drawn") }
+    .Ok((image.Image { w: s.width.to_u32(), h: s.height.to_u32(), pixels: s.pixels }, (w, h)))
+}
+
 fn sips(args: [str]) -> Option<str> needs { std.sys.Process } {
     let cmd = std.sys.command("/usr/bin/sips")
     for arg in args { std.sys.arg(mut cmd, arg) }
@@ -127,7 +151,7 @@ fn size_of(path: str) -> Option<(f32, f32)> needs { std.sys.Process } {
 }
 
 /// Drawings (SVG), and the kinds that the `image` package can't read, such as HEIC.
-// ponytail: only the Mac has `sips`, use the official `svg` package on Windows and Linux when they're supported
+// Only the Mac has `sips`. Elsewhere `draw_svg` does the drawings, and the rest can't be shown.
 fn convert(path: str, to: str, size: Option<(f32, f32)>, want: f32) -> Result<image.Image, str> needs { std.sys.Fs, std.sys.Process } {
     let args: Vec<str> = ["-s", "format", "png"]
     if size is .Some((w, h)) {

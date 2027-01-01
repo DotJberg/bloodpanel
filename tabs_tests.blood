@@ -1,6 +1,6 @@
 namespace bloodpanel
 
-fn act(mut a: App, move msg: Msg) needs { ui.WindowHost, std.sys.Fs, std.os.Libc } {
+fn act(mut a: App, move msg: Msg) needs { ui.WindowHost, std.sys.Fs, std.sys.Process, std.os.Libc } {
     let cmds = ui.Cmds.new<Msg>()
     a.on(move msg, mut cmds)
     a.perform(mut cmds, 0)
@@ -18,7 +18,7 @@ fn strip(a: App) -> str {
 }
 
 /// Chooses a file in the list.
-fn choose(mut a: App, path: str) needs { ui.WindowHost, std.sys.Fs, std.os.Libc } { act(mut a, .Open { path: path.clone(), diff: false, geo: TAB_GEO }) }
+fn choose(mut a: App, path: str) needs { ui.WindowHost, std.sys.Fs, std.sys.Process, std.os.Libc } { act(mut a, .Open { path: path.clone(), diff: false, geo: TAB_GEO }) }
 
 fn click(x: f32, y: f32) -> Vec<ui.Input> { [.Down { x, y }, .Up { x, y }] }
 

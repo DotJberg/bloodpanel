@@ -61,13 +61,13 @@ pub const LIGHT: Hues = Hues {
     keyword: 0xAD1A26, string: 0x2F6117, constant: 0x7F4900, kind: 0x0A6065, function: 0x2450A3, property: 0x7C3173
 }
 
-/// Light, dark, or whichever one the Mac is set to.
+/// Light, dark, or whichever one the system is set to.
 @derive(Copy, Eq)
 pub enum Theme { System, Light, Dark }
 
-/// A light or a dark window, going by what was chosen and what the Mac is set to.
+/// A light or a dark window, going by what was chosen and what the system is set to.
 pub fn App.hues(a: App) -> Hues {
-    Hues { icons: a.icons, ..if a.theme == .Light || (a.theme == .System && a.mac_light) { LIGHT } else { DARK } }
+    Hues { icons: a.icons, ..if a.theme == .Light || (a.theme == .System && a.system_light) { LIGHT } else { DARK } }
 }
 
 pub fn rgb(hex: u32) -> ui.Color { ui.Color.from_rgb(hex, 1.0) }
@@ -93,10 +93,11 @@ pub enum Button { Plain, Main, On, Quiet }
 
 const BUTTON_H: f32 = 26.0
 
-/// One of the Mac's own pictures. The first one takes about 40 ms to load, so the window's first frame
-/// leaves room for them instead.
+/// One of the Mac's own pictures, or a drawing of the same thing elsewhere. The Mac's first one takes
+/// about 40 ms to load, so the window's first frame leaves room for them instead.
 pub fn picture(mut v: ui.View<Msg>, hue: Hues, key: str, symbol: str, box: f32, size: f32, color: ui.Color) {
-    if hue.icons { v.system_symbol(key, symbol, box, size, ui.FACE_MEDIUM, .Color { color }) }
+    if !MAC { draw_symbol(mut v, key, symbol, box, size, color) }
+    else if hue.icons { v.system_symbol(key, symbol, box, size, ui.FACE_MEDIUM, .Color { color }) }
     else { v.row(key, ui.Box { w: .Fixed(box), h: .Fixed(box) }) { _ => () } }
 }
 
@@ -121,12 +122,13 @@ pub fn button(mut v: ui.View<Msg>, hue: Hues, key: str, label: str, kind: Button
 }
 
 /// A square button with a picture, or with `Aa` or `.*` on it. `label` is its name, which shows when the
-/// pointer rests on it, and after two spaces its shortcut.
+/// pointer rests on it, and after two spaces its shortcut, as the Mac writes it.
 pub fn icon_button(mut v: ui.View<Msg>, hue: Hues, key: str, label: str, symbol: str, kind: Button, move msg: Msg) {
+    let name = spell(label)
     v.stack(key, ui.Box { w: .Fixed(BUTTON_H), h: .Fixed(BUTTON_H) }) { mut v =>
         let look = button_look(mut v, hue, "action", kind, 0.0)
         v.button_box("action", "", .Fill, .Fill, look, move msg)
-        v.describe_label(label[0..label.find("  ") ?? label.len()])
+        v.describe_label(name[0..name.find("  ") ?? name.len()])
         let ink = rgb(if kind == .Quiet { hue.soft } else { hue.text })
         if symbol == "Aa" || symbol == ".*" {
             let words = v.style(ui.Style { color: .Some(ink), font: ui.Font.aligned(13.0, ui.FACE_MEDIUM, .Center) })
@@ -136,7 +138,7 @@ pub fn icon_button(mut v: ui.View<Msg>, hue: Hues, key: str, label: str, symbol:
         }
     }
     v.on_input_masked(ui.InputMask.pointer()) { move ev =>
-        match ev.kind { .Move => .Send(.Tip { text: label.clone(), at: ev.rect }), .Leave => .Send(.TipOff), _ => .Pass }
+        match ev.kind { .Move => .Send(.Tip { text: name.clone(), at: ev.rect }), .Leave => .Send(.TipOff), _ => .Pass }
     }
 }
 

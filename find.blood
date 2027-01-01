@@ -772,10 +772,10 @@ pub fn draw_find(s: Editor, mut v: ui.View<Msg>, hue: Hues, geo: Geo) {
         how_keys(mut v, s.find.how) { how => .FindHow { how, geo } }
         // Something long shares the space with the box, which would vanish otherwise.
         v.text_box("say", say, if say.len() > 20 { .Fill } else { .Hug }, .Hug, words)
-        icon_button(mut v, hue, "back", "Previous  \u{21E7}\u{2318}G", "chevron.up", .Plain, .FindStep { back: true, geo })
-        icon_button(mut v, hue, "next", "Next  \u{2318}G", "chevron.down", .Plain, .FindStep { back: false, geo })
+        icon_button(mut v, hue, "back", if MAC { "Previous  \u{21E7}\u{2318}G" } else { "Previous  \u{21E7}F3" }, "chevron.up", .Plain, .FindStep { back: true, geo })
+        icon_button(mut v, hue, "next", if MAC { "Next  \u{2318}G" } else { "Next  F3" }, "chevron.down", .Plain, .FindStep { back: false, geo })
         draw_how(mut v, hue, s.find.how) { how => .FindHow { how, geo } }
-        if s.locked is .None { icon_button(mut v, hue, "replace", "Replace  \u{2325}\u{2318}F", "arrow.2.squarepath", if s.replacing() { .On } else { .Plain }, .ReplaceOpen(geo)) }
+        if s.locked is .None { icon_button(mut v, hue, "replace", if MAC { "Replace  \u{2325}\u{2318}F" } else { "Replace  \u{2318}H" }, "arrow.2.squarepath", if s.replacing() { .On } else { .Plain }, .ReplaceOpen(geo)) }
         icon_button(mut v, hue, "close", "Close  esc", "xmark", .Quiet, .FindClose)
     }
     if !s.replacing() { return }

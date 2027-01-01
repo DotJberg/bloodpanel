@@ -6,13 +6,14 @@ const PAD: f32 = 12.0
 const BAR_H: f32 = 44.0
 /// Width of the strip that scrolls what is beside it.
 const SCROLL_W: f32 = 12.0
-/// Room at both ends of the title, for the window's own buttons.
+/// Room at both ends of the title, for the Mac's window buttons.
 const TITLE_EDGE: f32 = 88.0
 /// Height of the names above the two versions of a file.
 const SIDES_H: f32 = 22.0
 /// The strip with the window's own buttons. macOS moves the window when it's dragged here, and holds
-/// clicks back to tell the two apart, so nothing in it can be clicked.
-pub const TITLE_H: f32 = 32.0
+/// clicks back to tell the two apart, so nothing in it can be clicked. Elsewhere the window has a title
+/// bar of its own, outside of what's drawn here.
+pub const TITLE_H: f32 = if MAC { 32.0 } else { 0.0 }
 /// Limits for dragging the edge of the file list.
 const LIST_MIN_W: f32 = 140.0
 const MAIN_MIN_W: f32 = 400.0
@@ -102,7 +103,7 @@ pub fn draw(a: App, mut v: ui.View<Msg>) {
     v.stack("root", ui.Box { h: .Fill }) { mut v =>
         v.col("all", ui.Box { h: .Fill, style: back }) { mut v =>
             let look = v.style(ui.Style { bg: .Some(rgb(hue.side)) })
-            v.row("title", ui.Box { h: .Fixed(TITLE_H), align: .Center, style: look }) { mut v =>
+            if TITLE_H > 0.0 { v.row("title", ui.Box { h: .Fixed(TITLE_H), align: .Center, style: look }) { mut v =>
                 let font = ui.Font.aligned(12.0, ui.FACE_SEMIBOLD, .Center)
                 let (path, rest) = a.title()
                 let room = v.width() - TITLE_EDGE * 2.0
@@ -110,7 +111,7 @@ pub fn draw(a: App, mut v: ui.View<Msg>) {
                 v.spacer("a", .Fixed(TITLE_EDGE), .Fixed(1.0))
                 v.text_box("name", "$path$rest", .Fill, .Hug, v.style(ui.Style { color: .Some(rgb(hue.soft)), font }))
                 v.spacer("b", .Fixed(TITLE_EDGE), .Fixed(1.0))
-            }
+            } }
             v.row("body", ui.Box { h: .Fill }) { mut v =>
                 if a.list { draw_list(a, mut v, hue, at.geo, at.x) }
                 v.col("main", ui.Box { h: .Fill }) { mut v => draw_main(a, mut v, hue, at) }
@@ -124,16 +125,22 @@ pub fn draw(a: App, mut v: ui.View<Msg>) {
     v.key(.Char { ch: 'p' }, ui.Mods { cmd: true }, .SearchOpen(.All))
     v.key(.Char { ch: 'f' }, ui.Mods { cmd: true, shift: true }, .SearchOpen(.Text))
     v.key(.Char { ch: 'h' }, ui.Mods { cmd: true, shift: true }, .SearchReplace)
-    v.key(.Char { ch: 'g' }, ui.Mods { ctrl: true, shift: true }, .ShowSide(.Changes))
+    v.key(.Char { ch: 'g' }, ctrl_and(true), .ShowSide(.Changes))
     v.key(.Char { ch: 's' }, ui.Mods { cmd: true, opt: true }, .SaveAll(false))
     v.key(.Char { ch: 'f' }, ui.Mods { cmd: true }, .FindOpen)
     v.key(.Char { ch: 'f' }, ui.Mods { cmd: true, opt: true }, .ReplaceOpen(at.geo))
     for back in [false, true] {
-        v.key(.Char { ch: 'g' }, ui.Mods { cmd: true, shift: back }, .FindStep { back, geo: at.geo })
+        // Without a key like the Mac's, Ctrl+Shift+G can only do one thing. Shift+F3 does this one.
+        if MAC || !back { v.key(.Char { ch: 'g' }, ui.Mods { cmd: true, shift: back }, .FindStep { back, geo: at.geo }) }
         v.key(.F { n: 3 }, ui.Mods { shift: back }, .FindStep { back, geo: at.geo })
     }
     for back in [false, true] { v.key(.F { n: 7 }, ui.Mods { shift: back }, .NextChange { back, geo: at.geo }) }
     v.key(.Char { ch: 'o' }, ui.Mods { cmd: true }, .Choose(.Either))
+    if !MAC {
+        v.key(.Char { ch: 'o' }, ui.Mods { cmd: true, shift: true }, .Choose(.Folder))
+        v.key(.Char { ch: 'h' }, ui.Mods { cmd: true }, .ReplaceOpen(at.geo))
+        for back in [false, true] { v.key(if back { .PageUp } else { .PageDown }, ui.Mods { cmd: true }, .TabStep(back)) }
+    }
     v.key(.Char { ch: ',' }, ui.Mods { cmd: true }, .Settings(true))
     // Plus is on the same key as the equals sign, with or without Shift.
     let sizes: [(u32, i64); 5] = [('=', 1), ('+', 1), ('-', -1), ('_', -1), ('0', 0)]
@@ -141,7 +148,7 @@ pub fn draw(a: App, mut v: ui.View<Msg>) {
     v.key(.Char { ch: 'w' }, ui.Mods { cmd: true }, .TabCloseHere)
     v.key(.Char { ch: 't' }, ui.Mods { cmd: true, shift: true }, .TabReopen)
     for back in [false, true] {
-        v.key(.Tab, ui.Mods { ctrl: true, shift: back }, .TabStep(back))
+        v.key(.Tab, ctrl_and(back), .TabStep(back))
         v.key(if back { .Left } else { .Right }, ui.Mods { cmd: true, opt: true }, .TabStep(back))
         // Depending on the keyboard, Shift changes the character or it doesn't.
         v.key(.Char { ch: if back { '[' } else { ']' } }, ui.Mods { cmd: true, shift: true }, .TabStep(back))
@@ -246,7 +253,7 @@ fn draw_path(mut v: ui.View<Msg>, hue: Hues, path: str, color: u32, dir_color: u
 fn draw_line_of(mut v: ui.View<Msg>, key: str, text: str, size: f32, color: u32, face: u8 = ui.FACE_REGULAR) {
     v.col(key, ui.Box { h: .Fixed(18.0), style: v.style(ui.Style { clip_children: true }) }) { mut v =>
         if text == "" { return }
-        let _ = v.paint_text(text, ui.PaintText { at: ui.Rect.new(0.0, 1.0, 4000.0, 18.0), color: rgb(color), font: ui.Font.sized(size, face) })
+        let _ = v.paint_text(text, ui.PaintText { at: ui.Rect.new(0.0, 1.0, 4000.0, 18.0), color: rgb(color), font: ui.Font.sized(size, face_for(text, face)) })
         v.describe(0, text)
     }
 }
@@ -469,11 +476,16 @@ fn draw_editor(s: Editor, mut v: ui.View<Msg>, hue: Hues, at: Layout) {
             .Up { .. } | .Cancel => .Send(.Release)
             .Wheel { dx, dy, precise } => {
                 let k: f32 = if precise { 1.0 } else { geo.line() * 3.0 }
+                let (dx, dy) = wheel(dx, dy, ev.mods.shift)
                 .Send(.Wheel { dx: dx * k, dy: dy * k, geo })
             }
             // The window's own shortcuts.
             .Key { key, .. } if window_key(key, ev.mods) => .Pass
-            .Key { key, .. } => .Send(.Key { key, mods: ev.mods, geo })
+            // A line at a time. Only the Mac goes to both ends with these.
+            .Key { key, .. } if !MAC && ev.mods.cmd && (key is .Up || key is .Down) => .Send(.Wheel { dx: 0.0, dy: if key is .Up { -geo.line() } else { geo.line() }, geo })
+            .Key { key, .. } => { let (key, mods) = mac_key(key, ev.mods); .Send(.Key { key, mods, geo }) }
+            // Alt is for menus and shortcuts, except on a Mac, where it types other characters.
+            .Text { .. } if !MAC && ev.mods.opt => .Pass
             .Text { text } => .Send(.Type { text: text.clone(), geo })
             .Composing { text, .. } => .Send(.Compose(text.clone()))
             _ => .Pass
@@ -774,7 +786,7 @@ fn draw_span(text: str, mut v: ui.View<Msg>, hue: Hues, from: u64, end: u64, at_
         let _ = v.paint_text(text[run..i], ui.PaintText {
             at: ui.Rect.new(run_col.to_f32() * cw - left, y, (col - run_col).to_f32() * cw + cw, geo.line())
             color
-            font: mono(geo.pt)
+            font: ui.Font.sized(geo.pt, face_for(text[run..i], ui.FACE_MONO))
         })
     }
     col

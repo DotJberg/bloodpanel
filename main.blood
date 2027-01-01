@@ -2,7 +2,7 @@
 namespace bloodpanel
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, ui.WindowHost, Waker, Menus, ui.desktop.DesktopSys, ui.desktop.Host.Live } {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, ui.WindowHost, Waker, Menus, Libc, ui.desktop.DesktopSys, ui.desktop.Host.Live } {
         let asked = std.os.args()
         // Only for this program itself, see `picture.blood`.
         if asked.len() == 4 && asked[0] == "--picture" { return if develop(asked[1], (std.text.parse_u64(asked[2]) ?? 0).to_f32(), asked[3]) is .Ok(_) { 0 } else { 1 } }
@@ -13,7 +13,7 @@ pub fn main() -> u8 {
         match open_wanted(w) {
             .Ok(app) => {
                 let a = move app
-                if std.sys.Env.var_non_empty("HOME") is .Some(home) { a.read_settings(home) }
+                if std.sys.Env.var_non_empty("HOME") is .Some(home) { a.read_settings(home, std.sys.Env.var_non_empty("XDG_CONFIG_HOME") ?? "", std.sys.Env.var_non_empty("XDG_CURRENT_DESKTOP") ?? "") }
                 if w.shot != "" { screenshot(move a, w.shot) } else { run(move a) }
             }
             .Err(why) => { std.sys.Stdio.eprintln("bloodpanel: $why"); 1 }
@@ -56,7 +56,9 @@ fn open_wanted(w: Wanted) -> Result<App, str> needs { std.sys.Fs } {
 
 fn shell(a: App, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
     let folder: str = std.path.file_name(a.root) ?? a.root.clone()
-    let title = if a.at >= a.files.len() { if folder == "" { "BloodPanel" } else { move folder } } else {
+    // Without the strip at the top, this is the only place that says where the file is.
+    let (path, rest) = a.title()
+    let title = if !MAC { "$path$rest" } else if a.at >= a.files.len() { if folder == "" { "BloodPanel" } else { move folder } } else {
         let s = a.files[a.at]
         "${if s.buf.dirty() { "\u{25CF} " } else { "" }}${s.name}${if folder != "" { " \u{2014} $folder" } else { "" }}"
     }
@@ -72,16 +74,17 @@ fn shell(a: App, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
 }
 
 /// One round of input and drawing. False once the window has closed.
-fn turn(mut r: ui.app.Runner<ui.app.Main, Msg>, mut a: App) -> bool needs { ui.WindowHost, std.sys.Fs, std.os.Libc } {
+fn turn(mut r: ui.app.Runner<ui.app.Main, Msg>, mut a: App) -> bool needs { ui.WindowHost, std.sys.Fs, std.sys.Process, std.os.Libc } {
     let host = r.window_handle(ui.app.MAIN)
     r.next(mut a, shell,
         { _, a, mut v => draw(a, mut v) },
         { mut a, move msg, mut cmds => a.on(move msg, mut cmds); a.perform(mut cmds, host) })
 }
 
-fn run(move app: App) -> u8 needs { ui.desktop.Host, ui.WindowHost, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process, std.os.Libc, std.tasks.Tasks, Waker, Menus } {
+fn run(move app: App) -> u8 needs { ui.desktop.Host, ui.WindowHost, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process, std.os.Libc, std.tasks.Tasks, Waker, Menus, Libc } {
     let a = move app
     a.ready()
+    choose_display()
     let r = ui.app.Runner.open<ui.app.Main, Msg>()
     defer r.close()
     if !turn(mut r, mut a) || !r.is_open(ui.app.MAIN) { return 2 }
@@ -91,7 +94,7 @@ fn run(move app: App) -> u8 needs { ui.desktop.Host, ui.WindowHost, std.sys.Fs, 
 
     let host = r.window_handle(ui.app.MAIN)
     add_menus(host)
-    let _ = r.with_window(ui.app.MAIN) { mut w => let _ = w.font(FACE_SLANT, ITALICS, 0) }
+    for (face, file) in font_files() { if file != "" { let _ = r.with_window(ui.app.MAIN) { mut w => let _ = w.font(face, file, 0) } } }
     a.ready_page(host)
     if a.root != "" { a.remember("${a.root}/") }
     else if a.at < a.files.len() && a.files[a.at].stamp is .Some(_) { a.remember(std.sys.Fs.resolve(a.files[a.at].path) ?? a.files[a.at].path.clone()) }
@@ -115,8 +118,18 @@ fn run(move app: App) -> u8 needs { ui.desktop.Host, ui.WindowHost, std.sys.Fs, 
     // A folder can be chosen later, from the first screen. There's never a second one.
     let roots: std.sync.Channel<str> = std.sync.Channel.unbounded()
     defer std.sync.Channel.release(move roots)
+    // The Mac's dialog waits on the main thread. The others are programs, and a window that waits for
+    // one looks stuck.
+    let picks: std.sync.Channel<bool> = std.sync.Channel.unbounded()
+    defer std.sync.Channel.release(move picks)
+    let picked: std.sync.Channel<Option<str>> = std.sync.Channel.unbounded()
+    defer std.sync.Channel.release(move picked)
+    let answered = picked.sink()
+    defer std.sync.Sink.release(move answered)
+    let asking = false
     let following = false
     scope {
+        let asker = fork { while (try picks.recv()) is .Ok(folder) { let _ = answered.send(ask_for(folder)); let _ = Waker.post_event(host, EV_WAKE, 0, 0, 0) } }
         // Pages can have dozens of badges, and each one is its own download.
         let painter = fork { let _ = std.tasks.run_workers<()>(PAINTERS) { _ => paint(host, temp, orders, easel) } }
         let seeker = fork { seek(host, asks, answer) }
@@ -142,22 +155,28 @@ fn run(move app: App) -> u8 needs { ui.desktop.Host, ui.WindowHost, std.sys.Fs, 
                 // So that the next round doesn't wait for a key or the mouse.
                 let _ = Waker.post_event(host, EV_WAKE, 0, 0, 0)
             }
-            if std.mem.take(mut a.pick) is .Some(pick) {
+            let chosen = ""
+            let pick = std.mem.take(mut a.pick)
+            if MAC && pick is .Some(pick) {
                 let asked = ui.desktop.OpenFileOptions { prompt: .Some("Open"), can_choose_files: pick != .Folder, can_choose_directories: pick != .File }
                 match try ui.desktop.open_files(asked) {
-                    .Ok(.Some(paths)) => if paths.len() > 0 {
-                        let geo = layout(a, a.w, a.h, a.cw).geo
-                        let _ = r.send(mut a, ui.app.MAIN, .Take { path: paths[0].clone(), geo }) { mut a, move msg, mut cmds => a.on(move msg, mut cmds); a.perform(mut cmds, host) }
-                    }
+                    .Ok(.Some(paths)) => if paths.len() > 0 { chosen = paths[0].clone() }
                     .Ok(.None) => ()
-                    .Err(_) => a.say("BloodPanel couldn't ask for a file. Start it with one instead: bloodpanel FILE_OR_FOLDER")
+                    .Err(_) => a.say(NO_DIALOG)
                 }
+            } else if pick is .Some(pick) && !asking { asking = true; let _ = picks.send(pick == .Folder) }
+            while picked.try_recv() is .Ok(got) {
+                asking = false
+                if got is .Some(path) { chosen = path.clone() } else { a.say("$NO_DIALOG Or install zenity or kdialog.") }
+            }
+            if chosen != "" {
+                let geo = layout(a, a.w, a.h, a.cw).geo
+                let _ = r.send(mut a, ui.app.MAIN, .Take { path: move chosen, geo }) { mut a, move msg, mut cmds => a.on(move msg, mut cmds); a.perform(mut cmds, host) }
             }
             let launch = std.mem.take(mut a.launch)
-            if launch != "" && !another(launch) { a.say("Couldn't open a new window for $launch.") }
+            if launch != "" && !start(std.sys.Process.self_path() ?? "", launch) { a.say("Couldn't open a new window for $launch.") }
             let visit = std.mem.take(mut a.visit)
-            // Checks the address again, and only hands it to the browser.
-            if visit != "" && !((try ui.desktop.open_url(visit)) is .Ok(_)) { a.say("Couldn't open $visit.") }
+            if visit != "" && !browse(visit) { a.say("Couldn't open $visit.") }
             if std.mem.take(mut a.search.ask) is .Some(ask) { let _ = asks.send(move ask) }
             if r.window(ui.app.MAIN) is .Some(info) {
                 if pt != a.pt {
@@ -186,21 +205,12 @@ fn run(move app: App) -> u8 needs { ui.desktop.Host, ui.WindowHost, std.sys.Fs, 
         std.tasks.Task.join_ok(move watcher)
         std.tasks.Task.join_ok(move seeker)
         std.tasks.Task.join_ok(move painter)
+        std.tasks.Task.join_ok(move asker)
     }
     0
 }
 
-/// Opens a folder in a window of its own, in a process that goes on when this one ends.
-fn another(path: str) -> bool needs { std.sys.Process } {
-    let me: str = std.sys.Process.self_path() ?? return false
-    let cmd = std.sys.command("/bin/sh")
-    // The shell leaves it running and ends straight away.
-    for arg in ["-c", "\"$0\" \"$1\" >/dev/null 2>&1 &", me, path.clone()] { std.sys.arg(mut cmd, arg) }
-    cmd.stdout = .Null
-    cmd.stderr = .Null
-    let ran: Option<std.sys.Output> = try std.sys.Process.run_status(cmd)
-    ran is .Some(done) && done.status is .Code { code: 0 }
-}
+const NO_DIALOG: str = "BloodPanel couldn't ask for a file. Start it with one instead: bloodpanel FILE_OR_FOLDER"
 
 /// How many pictures are fetched at once.
 const PAINTERS: u64 = 6
@@ -212,7 +222,7 @@ fn screenshot(move app: App, path: str) -> u8 needs { ui.WindowHost, std.sys.Fs,
     let sh = ui.Window.open(w, h, "BloodPanel", app.hues().theme, .Headless { scale: .Retina2x })
     defer sh.close()
     if !sh.is_open() { return 2 }
-    let _ = sh.font(FACE_SLANT, ITALICS, 0)
+    for (face, file) in font_files() { if file != "" { let _ = sh.font(face, file, 0) } }
     if app.root != "" {
         let cmds = ui.Cmds.new<Msg>()
         app.on(.Fresh(look(app.root)), mut cmds)

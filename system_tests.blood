@@ -1,0 +1,90 @@
+/// Tests for what differs between the Mac and the rest.
+namespace bloodpanel
+
+test "shortcuts are spelled the way other keyboards are printed" {
+    assert spelled("Replace  \u{21E7}\u{2318}H") == "Replace  Ctrl+Shift+H"
+    assert spelled("Regex  \u{2325}\u{2318}R") == "Regex  Ctrl+Alt+R"
+    assert spelled("Previous change  \u{21E7}F7") == "Previous change  Shift+F7"
+    assert spelled("\u{21E7}\u{2318}F") == "Ctrl+Shift+F"
+    assert spelled("Settings  \u{2318},") == "Settings  Ctrl+,"
+    for same in ["Next change  F7", "Show the tabs after these", "Next record  \u{2192}", ""] { assert spelled(same) == same }
+}
+
+@target(os: "linux")
+test "Ctrl moves by words, and Home and End reach both ends" {
+    let s = Editor.open("a.txt", "one two\nthree four\n")
+    for (key, want) in [(ui.KeyIn.Right, 3u64), (.End, 19), (.Home, 0)] {
+        let (to, mods) = mac_key(key, ui.Mods { cmd: true })
+        press(mut s, to, mods)
+        assert s.sel.caret == want
+    }
+    let (_, kept) = mac_key(.Left, ui.Mods { cmd: true, shift: true })
+    assert kept == ui.Mods { opt: true, shift: true }
+    assert mac_key(.Char { ch: 'y' }, ui.Mods { cmd: true }).1 == ui.Mods { cmd: true, shift: true }
+    assert mac_key(.Left, ui.Mods {}) == (.Left, ui.Mods {})
+}
+
+@target(os: "linux")
+test "settings go where the system says, and a path that isn't a full one is ignored" {
+    assert places("/h", "", "ubuntu:GNOME") == ("/h/.config/bloodpanel/settings.json", "/h/.config/dconf/user")
+    assert places("/h", "/c", "KDE") == ("/c/bloodpanel/settings.json", "/c/kdeglobals")
+    assert places("/h", "c", "").0 == "/h/.config/bloodpanel/settings.json"
+}
+
+@target(os: "linux")
+test "the theme follows KDE, or what was chosen, which is remembered" {
+    provide { std.sys.Host, std.os.Libc } {
+        let temp = std.r#test.TempDir.with_prefix("bloodpanel")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let dir = temp.path()
+        std.sys.Fs.write_atomic("$dir/kdeglobals", "[General]\nColorScheme=BreezeDark\n")?
+        let a = App {}
+        a.read_settings("/nowhere", dir, "KDE")
+        assert a.hues().page == DARK.page
+        std.sys.Fs.write_atomic("$dir/kdeglobals", "[General]\nColorScheme=BreezeLight\n")?
+        a.check_system()
+        assert a.hues().page == LIGHT.page
+        a.on(.SetTheme(.Dark), mut ui.Cmds.new<Msg>())
+        a.save_settings()
+        let b = App {}
+        b.read_settings("/nowhere", dir, "KDE")
+        assert b.theme == .Dark && b.system_light && b.hues().page == DARK.page
+    }
+}
+
+test "every icon has a drawing of its own, made of whole points" {
+    let plain = lines_for("doc")
+    let symbols: Vec<str> = ["sidebar.left", "magnifyingglass", "chevron.up", "chevron.down", "chevron.left", "chevron.right", "xmark", "circle.fill", "gearshape", "folder", "folder.fill", "arrow.2.squarepath", "plus.forwardslash.minus", "arrow.triangle.branch"]
+    for name in ["license", "makefile", ".gitignore", ".env", "a.sql", "a.blood", "a.json", "a.csv", "a.md", "a.html", "a.css", "a.toml", "a.sh", "a.png", "a.pdf", "a.zip", "a.mp3", "a.mp4"] {
+        let assert .Symbol(symbol) = mark_of(name, DARK).0
+        symbols.push(symbol.clone())
+    }
+    for symbol in symbols {
+        let lines = lines_for(symbol)
+        assert lines != plain
+        for part in lines.split("|") {
+            let round = part.starts_with("o") || part.starts_with(".")
+            let spots: str = if round { part[1..part.len()].clone() } else { part.clone() }
+            for spot in spots.split(" ") {
+                let n: Vec<str> = []
+                for one in spot.split(",") { n.push(one.clone()) }
+                assert n.len() == if round { 3 } else { 2 }
+                for one in n { let at: Option<f64> = try std.num.parse_f64(one); assert at is .Some(x) && x >= 0.0 && x <= 16.0 }
+            }
+        }
+    }
+}
+
+@target(os: "linux")
+test "only Chinese, Japanese and Korean get another font" {
+    for text in ["", "abc", "Zo\u{EB} \u{2192} \u{2022}", "\u{5D0}\u{1F680}"] { assert face_for(text, 7) == 7 }
+    for text in ["a\u{65E5}", "\u{D55C}", "\u{3042}", "\u{FF21}", "\u{20000}"] { assert face_for(text, 7) == FACE_WIDE }
+}
+
+test "drawings that would lose their words keep their description" {
+    let plain = "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 60 20'><path d='M0 0h60v20H0z' fill='#f00'/></svg>"
+    let assert .Ok((pic, size)) = draw_svg(plain, 90.0)
+    assert size == (60.0, 20.0) && pic.w == 180 && pic.pixels[0..4] == [255, 0, 0, 255]
+    for part in ["<text>hi</text>", "<style>path { fill: red }</style>"] { assert draw_svg(plain.replace("</svg>", "$part</svg>"), 0.0) is .Err(_) }
+    assert draw_svg("not one", 0.0) is .Err(_)
+}

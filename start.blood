@@ -53,8 +53,9 @@ fn draw_empty(a: App, mut v: ui.View<Msg>, hue: Hues) {
         v.text("note", if a.note == "" { "Choose a file to read." } else { a.note.clone() }, v.style(ui.Style { color: .Some(rgb(hue.soft)) }))
         v.col("keys", ui.Box { w: .Fixed(230.0), gap: 4.0 }) { mut v =>
             let words = v.style(ui.Style { color: .Some(rgb(hue.quiet)), font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
-            for (key, what) in [("\u{2318}P", "Find a file or text"), ("F7", "Go through the changes"), ("\u{2318}O", "Open something else")] {
-                if key == "F7" && a.changes.is_empty() { continue }
+            for (key, what) in [("\u{2318}P", "Find a file or text"), ("F7", "Go through the changes"), ("\u{2318}O", if MAC { "Open something else" } else { "Open a file" }), ("\u{21E7}\u{2318}O", "Open a folder")] {
+                if (key == "F7" && a.changes.is_empty()) || (MAC && what == "Open a folder") { continue }
+                let key = spell(key)
                 v.row(key, ui.Box { align: .Center }) { mut v =>
                     v.text_box("what", what, .Fill, .Hug, words)
                     v.text("key", key, words)
