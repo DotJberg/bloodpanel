@@ -41,7 +41,7 @@ fn ink(tone: syntax.Tone) -> ui.Color {
     })
 }
 
-fn number_w(b: Buffer, cw: f32) -> f32 { std.num.max("${b.lines()}".len(), 3).to_f32() * cw + PAD * 2.0 }
+fn number_w(most: u64, cw: f32) -> f32 { std.num.max("$most".len(), 3).to_f32() * cw + PAD * 2.0 }
 
 /// Sizes and positions of everything around the text, in window points.
 @derive(Copy)
@@ -60,17 +60,21 @@ pub fn layout(a: App, w: f32, h: f32, cw: f32) -> Layout {
     let pane = w - x
     if a.at >= a.files.len() { return Layout { geo: Geo { w: pane, h, cw, wide: pane >= SIDE_BY_SIDE_W }, x, header: 0.0, gutter: 0.0, old_w: 0.0 } }
     let s = a.files[a.at]
-    let header = if a.root != "" || !(s.base is .None) || !s.conflicts.is_empty() { HEADER_H } else { 0.0 }
-    let bar = if s.bar is .None { 0.0 } else { BAR_H }
+    let header = if a.root != "" || !(s.base is .None) || !s.conflicts.is_empty() || !(s.data.source is .None) { HEADER_H } else { 0.0 }
+    let bar = if s.bar is .None && !s.has_strip() { 0.0 } else { BAR_H }
     let wide = pane >= SIDE_BY_SIDE_W
-    let old_w = if s.diffing && wide && !(s.base is .None) { std.f32.floor(pane / 2.0) } else { 0.0 }
-    let gutter = number_w(s.buf, cw) + if s.diffing { REVERT_W } else { 0.0 }
+    let old_w = if s.data.view == .Text && s.diffing && wide && !(s.base is .None) { std.f32.floor(pane / 2.0) } else { 0.0 }
+    let gutter = match s.data.view {
+        .Text => number_w(s.buf.lines(), cw) + if s.diffing { REVERT_W } else { 0.0 }
+        .Table => number_w(s.data.count, cw)
+        .Record => PAD * 2.0
+    }
     Layout { geo: Geo { w: std.num.max(pane - old_w - gutter, 1.0), h: std.num.max(h - bar - header, LINE_H), cw, wide }, x, header, gutter, old_w }
 }
 
 /// Where the caret is in the window, so input methods can put their own popup next to it.
 pub fn caret_rect(a: App, w: f32, h: f32, cw: f32) -> ui.Rect {
-    if a.at >= a.files.len() { return ui.Rect.new(0.0, 0.0, 0.0, 0.0) }
+    if a.at >= a.files.len() || a.files[a.at].data.view != .Text { return ui.Rect.new(0.0, 0.0, 0.0, 0.0) }
     let at = layout(a, w, h, cw)
     let s = a.files[a.at]
     let line = s.buf.line_of(s.sel.caret)
@@ -90,8 +94,12 @@ pub fn draw(a: App, mut v: ui.View<Msg>) {
             if a.at < a.files.len() {
                 let s = a.files[a.at]
                 if at.header > 0.0 { draw_header(s, a.short(s.path), mut v, at.geo) }
-                draw_editor(s, mut v, at)
-                if !(s.bar is .None) { draw_bar(s, mut v) }
+                match s.data.view {
+                    .Text => draw_editor(s, mut v, at)
+                    .Table => draw_table(s, mut v, at)
+                    .Record => if s.data.page.len() > 0 { draw_editor(s.data.page[0], mut v, at) }
+                }
+                if !(s.bar is .None) { draw_bar(s, mut v) } else if s.has_strip() { draw_strip(s, mut v, at.geo) }
             } else {
                 let words = v.style(ui.Style { color: .Some(rgb(0x918A85)), text_align: .Some(.Center) })
                 v.col("empty", ui.Box { h: .Fill, justify: .Center }) { mut v => v.text_box("note", a.note, .Fill, .Hug, words) }
@@ -109,6 +117,7 @@ fn draw_header(s: Editor, path: str, mut v: ui.View<Msg>, geo: Geo) {
     let quiet = ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }
     v.row("header", ui.Box { h: .Fixed(HEADER_H), align: .Center, gap: 8.0, style: look }) { mut v =>
         v.text_box("path", path, .Fill, .Hug, name)
+        if s.data.view != .Text { draw_data_header(s, mut v, geo); return }
         if s.conflicts.len() > 0 {
             let words = v.style(ui.Style { color: .Some(rgb(0xE6B673)) })
             let side = ui.kit.ButtonStyle { size: .Sm }
@@ -136,7 +145,43 @@ fn draw_header(s: Editor, path: str, mut v: ui.View<Msg>, geo: Geo) {
         if s.diffing || s.hunks.len() > 0 {
             ui.kit.button(mut v, "diff", if s.diffing { "Hide changes" } else { "Show changes" }, quiet, .Dark, .ToggleDiff(geo))
         }
+        // JSON with comments has nothing to fix, but can't be shown as records either.
+        if !(s.data.source is .None) && !(s.data.blocked && s.data.problems.is_empty()) {
+            ui.kit.button(mut v, "data", if s.data.is_table() { "Show as table" } else { "Show records" }, quiet, .Dark, .Show { view: s.data.best(), geo })
+        }
     }
+}
+
+/// 1234567 as 1,234,567.
+fn grouped(n: u64) -> str {
+    let (digits, out) = ("$n", "")
+    for i in 0..digits.len() {
+        if i > 0 && (digits.len() - i) % 3 == 0 { out.push(",") }
+        out.push(digits[i..i + 1])
+    }
+    out
+}
+
+/// Where you are in a table or its records, and the way between them.
+fn draw_data_header(s: Editor, mut v: ui.View<Msg>, geo: Geo) {
+    let d = s.data
+    let quiet = ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }
+    let words = v.style(ui.Style { color: .Some(rgb(0xB8B0AA)) })
+    if d.typed != "" {
+        v.text("typed", "Go to row ${d.typed}, then press Enter", words)
+    } else if d.view == .Table {
+        v.text("size", "${grouped(d.count)} ${if d.count == 1 { "row" } else { "rows" }}, ${grouped(d.names.len())} ${if d.names.len() == 1 { "column" } else { "columns" }}", words)
+        if d.count > 0 { ui.kit.button(mut v, "open", "Show record", quiet, .Dark, .Show { view: .Record, geo }) }
+    } else {
+        if d.odd { v.text("odd", "Not valid JSON", v.style(ui.Style { color: .Some(rgb(0xE6B673)) })) }
+        if d.count > 1 {
+            v.text("size", "Record ${grouped(d.row + 1)} of ${grouped(d.count)}", words)
+            ui.kit.button(mut v, "back", "Previous", quiet, .Dark, .Step { back: true, geo })
+            ui.kit.button(mut v, "next", "Next", quiet, .Dark, .Step { back: false, geo })
+        }
+        if d.is_table() { ui.kit.button(mut v, "table", "Show as table", quiet, .Dark, .Show { view: .Table, geo }) }
+    }
+    if !(d.source is .Parquet(_)) { ui.kit.button(mut v, "text", "Show as text", quiet, .Dark, .Show { view: .Text, geo }) }
 }
 
 fn draw_editor(s: Editor, mut v: ui.View<Msg>, at: Layout) {
@@ -147,7 +192,7 @@ fn draw_editor(s: Editor, mut v: ui.View<Msg>, at: Layout) {
     let clip = v.style(ui.Style { clip_children: true })
     v.row("editor", ui.Box { h: .Fixed(geo.h) }) { mut v =>
         if at.old_w > 0.0 && s.base is .Some(old) {
-            let gutter = number_w(old, geo.cw)
+            let gutter = number_w(old.lines(), geo.cw)
             v.col("old_gutter", ui.Box { w: .Fixed(gutter), h: .Fill }) { mut v =>
                 for row in first..end {
                     let .Some(line) = old_line(s.hunks, place_of(s.gaps(geo), row)) else { continue }
@@ -158,7 +203,7 @@ fn draw_editor(s: Editor, mut v: ui.View<Msg>, at: Layout) {
                 v.col("old", ui.Box { h: .Fill }) { mut v => draw_old(s, old, mut v, Geo { w: at.old_w - gutter, ..geo }, first, end, shift) }
             }
         }
-        v.col("gutter", ui.Box { w: .Fixed(at.gutter), h: .Fill }) { mut v => draw_gutter(s, mut v, at, first, end, shift) }
+        v.col("gutter", ui.Box { w: .Fixed(at.gutter), h: .Fill }) { mut v => if s.buf.tones is .None { draw_gutter(s, mut v, at, first, end, shift) } }
         v.col("clip", ui.Box { h: .Fill, style: clip }) { mut v =>
             v.col("code", ui.Box { h: .Fill }) { mut v =>
                 draw_code(s, mut v, geo, first, end, shift)
@@ -197,7 +242,7 @@ fn spot(s: Editor, at: Layout, x: f32, row: u64, old: bool) -> (u64, u64) {
     let cw = at.geo.cw
     if old && s.base is .Some(b) {
         let line = s.old_line_at(row, at.geo)
-        let col = (x - if at.geo.wide { number_w(b, cw) } else { at.gutter } + s.left.to_f32()) / cw
+        let col = (x - if at.geo.wide { number_w(b.lines(), cw) } else { at.gutter } + s.left.to_f32()) / cw
         return (b.byte_at(line, col), b.byte_at(line, col - 0.5))
     }
     let line = s.line_at(row, at.geo)
@@ -267,7 +312,7 @@ fn draw_gutter(s: Editor, mut v: ui.View<Msg>, at: Layout, first: u64, end: u64,
                 if !at.geo.wide { draw_number(mut v, "${s.hunks[hunk].old + k + 1}", y, at.gutter, REMOVED) }
             }
             .Line(line) => {
-                draw_number(mut v, "${line + 1}", y, at.gutter, if line == caret_line { 0xF4EFEA } else { 0x7D7672 })
+                draw_number(mut v, "${line + 1}", y, at.gutter, if !(s.data.problem_at(line, false) is .None) { 0xF08A7E } else if line == caret_line { 0xF4EFEA } else { 0x7D7672 })
                 if hunk_at(s.hunks, line) is .Some(h) {
                     let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y, 3.0, LINE_H), fill: rgb(if s.hunks[h].old_n == 0 { ADDED } else { MODIFIED }) })
                 }
@@ -299,11 +344,36 @@ fn lex_shown(b: Buffer, line: u64, mut lexer: syntax.Lexer, mut spans: Vec<synta
     let start = b.starts[line]
     let stop = b.line_end(line)
     let edge = b.byte_at(line, (left + geo.w) / geo.cw + 1.0)
+    if b.tones is .Some(tones) {
+        let lo = std.num.min(tones.len(), tones_from(tones, start))
+        spans.clear()
+        let at = start
+        while lo < tones.len() && tones[lo].start < edge {
+            let t = tones[lo]
+            let from = std.num.max(t.start, start)
+            // Everything needs a span, or what comes after it would be drawn too far left.
+            if from > at { spans.push(syntax.Span { start: at - start, end: from - start, tone: .Plain }) }
+            at = std.num.max(std.num.min(t.end, stop), from)
+            if at > from { spans.push(syntax.Span { start: from - start, end: at - start, tone: t.tone }) }
+            lo += 1
+        }
+        return (start, edge)
+    }
     // Some data files are one enormous line, so only lex what shows when the language allows it.
     let stateless = lexer.language is .Json || lexer.language is .Plain
     let lexed = if stateless { b.text().floor_char_boundary(std.num.min(edge + LEX_MARGIN, stop)) } else { stop }
     syntax.lex_line(mut lexer, b.text()[start..lexed], mut spans)
     (start, edge)
+}
+
+/// The first span that ends after byte `at`.
+fn tones_from(tones: [syntax.Span], at: u64) -> u64 {
+    let (lo, hi) = (0u64, tones.len)
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if tones[mid].end <= at { lo = mid + 1 } else { hi = mid }
+    }
+    lo
 }
 
 /// Tints a changed line, and tints the part of it that differs more strongly.
@@ -385,7 +455,14 @@ fn draw_code(s: Editor, mut v: ui.View<Msg>, geo: Geo, first: u64, end: u64, shi
         let start = b.starts[line]
         let stop = b.line_end(line)
         if !s.on_old { draw_selection(b, s.sel, line, mut v, y, left, geo) }
-        if !s.on_old && s.sel.caret >= start && s.sel.caret <= stop {
+        if s.data.problem_at(line, false) is .Some(p) {
+            let from = std.num.min(start + p.at, stop)
+            let word = from
+            while word < stop && word_kind(b.text().byte(word)) == 1 { word += 1 }
+            let (x0, x1) = (b.col_of(line, from), b.col_of(line, word))
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x0.to_f32() * geo.cw - left, y + LINE_H - 3.0, std.num.max(x1, x0 + 1).to_f32() * geo.cw - x0.to_f32() * geo.cw, 2.0), fill: rgb(0xF0574F) })
+        }
+        if !s.on_old && b.tones is .None && s.sel.caret >= start && s.sel.caret <= stop {
             let x = b.col_of(line, s.sel.caret).to_f32() * geo.cw - left
             let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y + 2.0, 2.0, LINE_H - 4.0), fill: rgb(0xE0222F) })
         }

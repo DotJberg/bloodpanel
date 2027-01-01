@@ -26,6 +26,8 @@ pub enum Todo {
     CheckDisk
     Reload
     KeepMine
+    /// Copy the picked cell of a table.
+    CopyCell
 }
 
 pub struct Editor {
@@ -66,6 +68,10 @@ pub struct Editor {
     pub on_old: bool = false
     /// Places where Git left two versions for someone to choose from.
     pub conflicts: Vec<Conflict> = []
+    /// The rows in this file, if it's that kind of file, and whether they show instead of the text.
+    pub data: Data = Data {}
+    /// Parts of the text that copying leaves out.
+    pub soft: Vec<(u64, u64)> = []
 }
 
 /// Which side of a conflict to keep.
@@ -113,6 +119,19 @@ pub enum Msg {
     Edge { over: bool, held: bool }
     ListWidth(f32)
     Fresh(Fresh)
+    /// The window's size, and the width of a character.
+    Size { w: f32, h: f32, cw: f32 }
+    /// Text, a table or one record.
+    Show { view: View, geo: Geo }
+    /// A click on a cell, or a double click that opens its record.
+    Pick { row: u64, col: u64, open: bool, geo: Geo }
+    /// The next or previous record.
+    Step { back: bool, geo: Geo }
+    /// Goes to the next place where the file breaks its format's rules.
+    NextProblem(Geo)
+    /// Opens the text at the problem on screen.
+    FixProblem(Geo)
+    HideProblems
 }
 
 pub fn Editor.open(path: str, move text: str) -> Editor {
@@ -126,6 +145,7 @@ pub fn Editor.compare(mut s: Editor) {
     let edited = s.buf.take_touched()
     let fresh = s.compared is .None
     s.compared = .Some(rev)
+    if edited is .Some(t) { s.data.shift_problems(t) }
     let (from, end) = if !fresh && edited is .Some(t) { (t.from, t.end) } else { (0u64, s.buf.lines()) }
     if !s.conflicts.is_empty() || may_conflict(s.buf, from, end) { s.conflicts = conflicts_in(s.buf) }
     s.hunks = if s.base is .Some(b) {
@@ -456,12 +476,26 @@ fn Editor.say_old(mut s: Editor) {
     s.bar = .Note("This side is the last committed version, so it can't be edited. Click your version to type there.")
 }
 
+/// The text of a selection as it should be copied.
+fn Editor.taken(s: Editor, part: ui.doc.Selection) -> str {
+    let out = ""
+    let at = part.start()
+    for (from, end) in s.soft {
+        if end <= at { continue }
+        if from >= part.end() { break }
+        out.push(s.buf.text()[at..std.num.max(from, at)])
+        at = std.num.min(end, part.end())
+    }
+    out.push(s.buf.text()[at..part.end()])
+    out
+}
+
 fn Editor.shortcut(mut s: Editor, ch: u32, shift: bool) {
     match ch {
         'a' | 'A' => { s.buf.end_step(); s.sel = ui.doc.Selection { anchor: 0, caret: s.buf.len() } }
         'c' | 'C' => {
             let part = grab(s.buf, s.sel)
-            if !part.is_empty() { s.todo = .Some(.Copy(s.buf.text()[part.start()..part.end()].clone())) }
+            if !part.is_empty() { s.todo = .Some(.Copy(s.taken(part))) }
         }
         'x' | 'X' => {
             let part = grab(s.buf, s.sel)
@@ -490,11 +524,13 @@ fn Editor.key(mut s: Editor, key: ui.KeyIn, mods: ui.Mods, geo: Geo) {
     match key {
         .F { n } => {
             if n == 7 { s.next_change(shift, geo) }
+            if n == 8 { s.next_problem(geo) }
             return
         }
         .Char { ch } => {
             if !mods.cmd { return }
             if ch == 'd' || ch == 'D' { s.toggle_diff(geo); return }
+            if (ch == 'v' || ch == 'V') && shift && !(s.data.source is .None) { s.show_as(s.data.best(), geo); return }
             s.shortcut(ch, shift)
             // Copying or selecting everything shouldn't scroll the page away.
             if ch != 'z' && ch != 'Z' && ch != 'x' && ch != 'X' { return }
@@ -532,6 +568,12 @@ fn Editor.key(mut s: Editor, key: ui.KeyIn, mods: ui.Mods, geo: Geo) {
 }
 
 pub fn Editor.on(mut s: Editor, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    if s.data_on(msg, mut cmds) { return }
+    // Scrolling and selecting in a record work like they do in any other text.
+    if s.data.view == .Record && s.data.page.len() > 0 && (msg is .Wheel { .. } || msg is .Press { .. } || msg is .Drag { .. } || msg is .Release) {
+        s.data.page[0].on(move msg, mut cmds)
+        return
+    }
     match msg {
         .Focus => cmds.focus(EDITOR())
         .Wheel { dx, dy, geo } => {
@@ -565,7 +607,7 @@ pub fn Editor.on(mut s: Editor, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.reveal(geo)
         }
         .Compose(text) => if !s.on_old { s.composing = text.clone() }
-        .Tick => { if s.bar is .None || s.bar is .Note(_) { s.todo = .Some(.CheckDisk) } }
+        .Tick => { s.check_format(); if s.bar is .None || s.bar is .Note(_) { s.todo = .Some(.CheckDisk) } }
         .SaveAndClose => { s.closing = true; s.bar = .None; s.todo = .Some(.Save); cmds.focus(EDITOR()) }
         .Reload => { s.bar = .None; s.todo = .Some(.Reload); cmds.focus(EDITOR()) }
         .KeepMine => { s.bar = .None; s.todo = .Some(.KeepMine); cmds.focus(EDITOR()) }

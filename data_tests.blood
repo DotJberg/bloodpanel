@@ -1,0 +1,355 @@
+namespace bloodpanel
+
+/// Written by pyarrow: 4 rows with a date, a decimal and lists of lists, compressed with Snappy.
+const TINY: str = "UEFSMRUEFUAVOEwVCBUAEgAAIAQBAAkBAAIJB0AAAwAAAAAAAAAEAAAAAAAAABUGFQgVCFwVCBUAFQgVEBUAFQASHAAAAAID5AAVBBUQFRRMFQQVABIAAAgc/////0ZNAAAVBhUKFQpcFQgVAhUIFRAVBBUAEhwAAAADDQEDBhUEFRgVHEwVBhUAEgAADCz////7AAAE4gAAArwVBhUMFQxcFQgVAhUIFRAVBBUAEhwAAAADDQIDJAAVBBUmFSpMFQQVABIAABNIBAAAAHVzZXIHAAAAeCAieSIKehUGFRIVElwVDBUGFQgVEBUIFQQSHAAAAAMiAyQiAgEDBBUEFQoVDkwVAhUAEgAABRABAAAAYRUGFRQVFFwVDhUMFQgVEBUIFQYSHAAAAAMYEAMuEQ0BAgAVBBm8NQAYBnNjaGVtYRUIABUEJQAYAmlkABUCJQIYA2RheSUMTGwAAAAVDhUIFQIYBXByaWNlJQoVBBUSLFwVBBUSAAAANQIYCG1lc3NhZ2VzFQIVBkw8AAAANQQYBGxpc3QVAgA1AhgHZWxlbWVudBUEABUMJQIYBHJvbGUlAEwcAAAANQIYBHRhZ3MVAhUGTDwAAAA1BBgEbGlzdBUCABUMJQIYB2VsZW1lbnQlAEwcAAAAFggZHBlcJgAcFQQZNQAGEBkYAmlkFQIWCBaUARaMASZcJggpLBUEFQAVAgAVABUQFQIAAAAmABwVAhk1AAYQGRgDZGF5FQIWCBZmFmomxAEmlAEpLBUEFQAVAgAVABUQFQIAPCkGGSYCBgAAACYAHBUOGTUABhAZGAVwcmljZRUCFggWcBZ0JrYCJv4BKSwVBBUAFQIAFQAVEBUCADwpBhkmAgYAAAAmABwVDBk1AAYQGUgIbWVzc2FnZXMEbGlzdAdlbGVtZW50BHJvbGUVAhYMFoQBFogBJrgDJvICKSwVBBUAFQIAFQAVEBUCADwWHhkmCAQZVgICAgAGAAAAJgAcFQwZNQAGEBloCG1lc3NhZ2VzBGxpc3QHZWxlbWVudAR0YWdzBGxpc3QHZWxlbWVudBUCFg4WahZuJqQEJvoDKSwVBBUAFQIAFQAVEBUCADwWAhk2CAQCGXYCAgICAgICAAAAFtgEFggmCBbgBAAoIHBhcnF1ZXQtY3BwLWFycm93IHZlcnNpb24gMjcuMC4wGVwcAAAcAAAcAAAcAAAcAAAAWQIAAFBBUjE="
+
+fn put(path: str, data: [u8]) needs { std.sys.Fs } {
+    let fd: std.os.Fd = std.sys.Fs.open(path, .Truncate) ?? return
+    let _ = try std.sys.Fs.write_all(fd, data)
+    std.sys.Fs.close_quiet(move fd)
+}
+
+/// Runs `body` with the path of a temporary file called `name`.
+fn with_named(name: str, data: [u8], body: |str| -> ()) needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
+    with_file("", 0o644) { path =>
+        let dir: str = std.path.parent(path) ?? ""
+        put("$dir/$name", data)
+        body("$dir/$name")
+    }?
+}
+
+fn csv_of(text: str) -> Editor {
+    let s = Editor.open("x.csv", text.clone())
+    s.find_data()
+    move s
+}
+
+fn fields(s: Editor, row: u64) -> Vec<str> {
+    let .Delimited(c) = s.data.source else { return [] }
+    fields_of(s.buf.text(), s.data.rows[row], c)
+}
+
+/// The text of a record's page, and what copying all of it gives.
+fn paged(json: str, wide: u64) -> (str, str) {
+    let d = Data {}
+    d.make_page(json, wide)
+    let page = d.page[0]
+    (page.buf.text().to_owned(), page.taken(ui.doc.Selection { anchor: 0, caret: page.buf.len() }))
+}
+
+test "a table keeps quotes, line breaks and uneven rows" {
+    let s = csv_of("name,note\r\n\"a, b\",\"say \"\"hi\"\"\nthere\"\r\nshort\r\n1,2,3\r\n")
+    assert s.data.view == .Table
+    assert s.data.names == ["name", "note", "Column 3"]
+    assert s.data.count == 3
+    assert fields(s, 0) == ["a, b", "say \"hi\"\nthere"]
+    assert fields(s, 1) == ["short"]
+    assert fields(s, 2) == ["1", "2", "3"]
+}
+
+test "a table finds its separator and its column names" {
+    assert csv_of("a;b\n1,5;2\n").data.names == ["a", "b"]
+    assert csv_of("a|b|c\n").data.names.len() == 3
+    // Years are names here, because what's below the first one isn't a number.
+    assert csv_of("city,2023,2024\nRome,1,2\n").data.names == ["city", "2023", "2024"]
+    let bare = csv_of("1,apple\n2,pear\n")
+    assert bare.data.count == 2
+    assert bare.data.names == ["Column 1", "Column 2"]
+    assert csv_of("\u{FEFF}a,b\n1,2\n").data.names[0] == "a"
+}
+
+test "rows with a missing or extra comma are found" {
+    let s = csv_of("a,b\n1,2\n3\n\n4,5,6\n7,8\n")
+    assert s.data.count == 4
+    assert s.data.problems.map { p => p.row } == [1, 2]
+    assert s.data.problems[0].what == "This row has 1 value, but the first line has 2."
+    let cmds = ui.Cmds.new<Msg>()
+    for want in [1u64, 2, 1] {
+        s.on(.NextProblem(GEO), mut cmds)
+        assert s.data.row == want
+    }
+    // Without column names nothing shifts.
+    assert csv_of("1,2\n3\n").data.problems[0].row == 1
+    // An empty line is an empty value when there's only one column.
+    assert csv_of("a\n\nx\n").data.count == 2
+}
+
+test "a file that isn't a table opens as text" {
+    let s = csv_of("a,b\n\"never closed\n")
+    assert s.data.view == .Text
+    assert s.data.problems[0].what == "This quote is never closed."
+    // On the quote itself.
+    assert s.sel.caret == 4
+    s.show_as(.Table, GEO)
+    assert s.data.view == .Text
+    assert s.has_strip()
+    // Closing the quote is all it takes.
+    let _ = s.buf.edit(ui.doc.Selection { anchor: s.buf.len() - 1, caret: s.buf.len() - 1 }, "\"", .Typing)
+    s.show_as(.Table, GEO)
+    assert s.data.view == .Table
+    assert s.data.count == 1
+    assert csv_of("").data.view == .Text
+}
+
+test "numbers are told apart from dates and words" {
+    for yes in ["0", "-3", "+1.5", ".5", "1e-9", "6.02E23"] { assert is_number(yes) }
+    for no in ["", "-", "2024-01-01", "e5", "12px", "1,5"] { assert !is_number(no) }
+}
+
+test "a record reads like text" {
+    let (text, _) = paged("{\"id\":7,\"messages\":[{\"role\":\"user\",\"content\":\"one\\ntwo\"},{\"role\":\"bot\",\"content\":\"\"}],\"v\":[1, 2],\"x\":{},\"n\":null}", 80)
+    assert text == "id: 7\nmessages:\n  - role: user\n    content:\n      one\n      two\n  - role: bot\n    content: \"\"\nv: [1, 2]\nx: {}\nn: null"
+    let (odd, _) = paged("not json", 80)
+    assert odd == "not json"
+}
+
+test "copying from a record gives back the original text" (seed: u64, mut random: std.Tape) {
+    let words: Vec<str> = ["word ", "  ", "\n", "longer-than-the-line-is-wide-by-far ", "\t", "é", "日本", ".", "\"", "\\"]
+    let text = "x"
+    for _ in 0..random.pick(40) { text.push(words[random.pick(words.len())]) }
+    text.push("y")
+    let json = std.bytes.Bytes.new()
+    json.push_str("[")
+    std.json.push_str(mut json, text)
+    json.push_str(",{}]")
+    let wide = 20 + random.pick(30)
+    let (shown, copied) = paged(json.into_str_lossy(), wide)
+    assert copied == "- $text\n- {}"
+    for line in shown.split("\n") { assert std.text.str_width(line.replace("\t", "")) <= wide + 20 }
+}
+
+test "switching views stays on the same row" {
+    let s = csv_of("a,b\n1,\"x\ny\"\n2,z\n3,w\n")
+    let cmds = ui.Cmds.new<Msg>()
+    for _ in 0..2 { s.on(.Key { key: .Down, mods: ui.Mods {}, geo: GEO }, mut cmds) }
+    assert s.data.row == 2
+    s.show_as(.Text, GEO)
+    assert s.buf.line_of(s.sel.caret) == 4
+    // Edits made as text show up in the table.
+    let _ = s.buf.edit(ui.doc.Selection { anchor: 0, caret: 1 }, "first", .Typing)
+    s.sel = ui.doc.Selection { anchor: s.buf.start_of(3), caret: s.buf.start_of(3) }
+    s.show_as(.Table, GEO)
+    assert s.data.row == 1
+    assert s.data.names[0] == "first"
+}
+
+test "typing in a table changes nothing" {
+    let s = csv_of("a,b\n1,2\n3,4\n5,6\n")
+    let cmds = ui.Cmds.new<Msg>()
+    let before = s.buf.text().to_owned()
+    s.on(.Type { text: "x", geo: GEO }, mut cmds)
+    s.on(.Key { key: .Backspace, mods: ui.Mods {}, geo: GEO }, mut cmds)
+    s.on(.Key { key: .Char { ch: 'x' }, mods: ui.Mods { cmd: true }, geo: GEO }, mut cmds)
+    assert s.buf.text() == before
+    assert !s.buf.dirty()
+    assert s.bar is .Note(_)
+    // Digits and Enter go to a row instead.
+    s.on(.Type { text: "3", geo: GEO }, mut cmds)
+    s.on(.Key { key: .Enter, mods: ui.Mods {}, geo: GEO }, mut cmds)
+    assert s.data.row == 2
+    assert s.data.view == .Table
+}
+
+test "clicking picks a cell, and a double click opens its record" {
+    provide { std.sys.Host, std.os.Libc } {
+        with_named("t.csv", "name,city\nAda,London\nGrace,New York\n") { path =>
+            let assert .Ok(a) = open_any(path)
+            a.w = W
+            a.h = H
+            a.ready()
+            let (x, y) = (layout(a, W, H, 8.0).gutter + 60.0, HEADER_H + HEAD_H + ROW_H + 5.0)
+            feed_app(mut a, [.Down { x, y }, .Up { x, y }])
+            assert a.files[0].data.row == 1
+            assert a.files[0].data.col == 1
+            assert a.files[0].picked_cell() == "New York"
+            a.files[0].show_as(.Record, GEO)
+            a.ready()
+            assert a.files[0].data.page[0].buf.text() == "name: Grace\ncity: New York"
+            assert a.files[0].data.cells.len() == 2
+        }?
+    }
+}
+
+test "JSONL shows a record for each line that has one" {
+    let s = Editor.open("x.jsonl", "{\"a\":1}\n\n  {\"a\":2}\noops\n")
+    s.find_data()
+    assert s.data.view == .Record
+    assert s.data.count == 3
+    assert s.record(1) == "{\"a\":2}"
+    let j = Editor.open("x.json", "[1, {\"a\": [2, 3]}]")
+    j.find_data()
+    assert j.data.view == .Text
+    j.show_as(.Record, GEO)
+    assert j.data.count == 2
+    assert j.record(1) == "{\"a\": [2, 3]}"
+}
+
+test "Parquet rows come back as JSON" {
+    provide { std.sys.Host, std.os.Libc } {
+        with_named("t.parquet", std.enc.base64_decode_vec(TINY, .Standard)?) { path =>
+            let assert .Ok(p) = try Parquet.open(path)
+            assert p.count == 4
+            let columns: Vec<u64> = []
+            for c in p.columns() { columns.push(c) }
+            let rows = p.read(0, 4, columns)
+            assert rows[0] == ["1", "\"1969-12-31\"", "-0.05", "[{\"role\": \"user\", \"tags\": [\"a\", null]}, {\"role\": \"user\", \"tags\": []}]"]
+            assert rows[1] == ["2", "null", "null", "null"]
+            assert rows[2] == ["3", "\"2024-02-29\"", "12.50", "[]"]
+            assert rows[3] == ["4", "\"2024-02-29\"", "7.00", "[null, {\"role\": \"x \\\"y\\\"\\nz\", \"tags\": null}]"]
+            assert p.read(3, 4, [columns[3]])[0][0] == rows[3][3]
+            assert p.trouble is .None
+
+            // It opens as a table that can't be edited or saved over.
+            let assert .Ok(s) = open(path)
+            assert s.data.view == .Table
+            s.save()
+            assert s.bar is .Note(_)
+            assert !s.buf.dirty()
+            // Losing the file doesn't leave edits that can never be saved.
+            let _ = try std.sys.Fs.remove(path)
+            s.check_disk()
+            assert s.stamp is .None
+            assert !s.buf.dirty()
+        }?
+    }
+}
+
+test "damaged Parquet files never crash" {
+    provide { std.sys.Host, std.os.Libc } {
+        let whole = std.enc.base64_decode_vec(TINY, .Standard)?
+        with_named("t.parquet", whole) { path =>
+            let seed: u64 = 1
+            for round in 0..400 {
+                let data = whole.clone()
+                for _ in 0..1 + round % 3 {
+                    seed = (seed * 48271) % 2147483647
+                    data[seed % data.len()] = (seed >> 9 & 255).to_u8()
+                }
+                put(path, data)
+                let opened: Option<Parquet> = try Parquet.open(path)
+                if move opened is .Some(p) {
+                    let columns: Vec<u64> = []
+                    for c in p.columns() { columns.push(c) }
+                    let _ = p.read(0, std.num.min(p.count, 50), columns)
+                }
+            }
+        }?
+    }
+}
+
+/// The text a JSON problem points at, and what it says.
+fn said(json: str) -> (str, str) {
+    let .Some((at, what)) = json_problem(json) else { return ("", "fine") }
+    (json[at..std.num.min(at + 3, json.len())].clone(), what)
+}
+
+test "JSON mistakes are explained where they are" {
+    assert said("{\"a\": [1, 2.5e3, null]} ").1 == "fine"
+    assert said("{\"a\":1\n \"b\":2}") == ("1\n ", "There's a comma missing after this.")
+    assert said("[1,2, ]") == (", ]", "There's an extra comma here.")
+    assert said("[1,,2]") == (",2]", "There's an extra comma here.")
+    assert said("{\"a\" 1}") == ("\" 1", "There's a colon and a value missing after this.")
+    assert said("{a:1}") == ("a:1", "Names need double quotes around them.")
+    assert said("{'a':1}") == ("'a'", "JSON needs double quotes, not single ones.")
+    assert said("[True]") == ("Tru", "JSON writes this as true.")
+    assert said("[NaN]") == ("NaN", "JSON doesn't have NaN. Text needs double quotes around it.")
+    assert said("[1, {\"b\": 2}") == ("[1,", "This [ is never closed.")
+    assert said("{\"a\":1]") == ("]", "This ] closes an object, which needs a }.")
+    assert said("[\"x]") == ("\"x]", "This quote is never closed.")
+    assert said("[\"x\n\"]") == ("\"x\n", "This quote isn't closed by the end of its line.")
+    assert said("[\"C:\\dir\"]").0 == "\\di"
+    assert said("{\"a\":}") == ("}", "There's a value missing before this.")
+    assert said("[01]") == ("01]", "This number isn't written the way JSON needs.")
+    assert said("{} {}") == ("{}", "There's something extra after the end.")
+}
+
+test "broken JSON never confuses the explanation" (seed: u64, mut random: std.Tape) {
+    let parts: Vec<str> = ["{", "}", "[", "]", ",", ":", "\"", "\\", "\"a\"", "1", "-", "tru", "é", "\n", "\t", " ", "/", "'", "\\u00"]
+    let text = ""
+    for _ in 0..random.pick(12) { text.push(parts[random.pick(parts.len())]) }
+    if json_problem(text) is .Some((at, what)) {
+        assert at <= text.len()
+        assert text.is_char_boundary(at)
+        assert what != ""
+    } else {
+        let p = std.json.Pull.new(text)
+        p.skip_value()?
+    }
+}
+
+test "fixing a file and saving it brings its table or records back" {
+    provide { std.sys.Host, std.os.Libc } {
+        for (name, broken, fixed, view) in [
+            ("t.csv", "a,b\n\"x,1\n", "a,b\n\"x\",1\n", View.Table)
+            ("t.jsonl", "{\"a\":1\n", "{\"a\":1}\n", View.Record)
+            ("t.json", "{\"a\":1,}", "{\"a\":1}", View.Record)
+        ] {
+            with_named(name, broken) { path =>
+                let assert .Ok(a) = open_any(path)
+                let cmds = ui.Cmds.new<Msg>()
+                a.ready()
+                assert a.files[0].data.view == .Text
+                assert a.files[0].data.problems.len() == 1
+                assert a.files[0].has_strip()
+
+                // Typing the fix doesn't pull the text away, but the strip says it worked.
+                let all = ui.doc.Selection { anchor: 0, caret: a.files[0].buf.len() }
+                let _ = a.files[0].buf.edit(all, fixed, .Other)
+                a.files[0].compare()
+                for _ in 0..2 { a.on(.Tick, mut cmds); a.ready() }
+                assert a.files[0].data.view == .Text
+                assert a.files[0].data.problems.is_empty()
+                assert a.files[0].has_strip()
+
+                a.files[0].save()
+                a.ready()
+                assert a.files[0].data.view == view
+                assert !a.files[0].has_strip()
+            }?
+            // The same when something else fixes it on disk.
+            with_named(name, broken) { path =>
+                let assert .Ok(a) = open_any(path)
+                put(path, fixed)
+                a.files[0].check_disk()
+                a.ready()
+                assert a.files[0].data.view == view
+            }?
+        }
+    }
+}
+
+test "choosing text for a good file stays in text after saving" {
+    let s = csv_of("a,b\n1,2\n")
+    s.show_as(.Text, GEO)
+    s.data.look = true
+    s.look_again(GEO)
+    assert s.data.view == .Text
+    assert !s.has_strip()
+}
+
+test "one bad line doesn't hide the other records" {
+    let s = Editor.open("x.jsonl", "{\"a\":1}\n{\"a\":}\n{\"a\":3}\n")
+    s.find_data()
+    assert s.data.view == .Record
+    let cmds = ui.Cmds.new<Msg>()
+    s.on(.NextProblem(GEO), mut cmds)
+    assert s.data.row == 1
+    s.on(.FixProblem(GEO), mut cmds)
+    assert s.data.view == .Text
+    assert s.buf.text().byte(s.sel.caret) == '}'
+    // Lines added above take the mark down with them.
+    let _ = s.buf.edit(ui.doc.Selection { anchor: 0, caret: 0 }, "{}\n{}\n", .Other)
+    s.compare()
+    assert s.data.problems[0].line == 3
+}
+
+test "settings with comments aren't called broken" {
+    for (name, text) in [("a.json", "// hi\n{\"a\": 1}"), ("b.json", "{\"a\": 1, // why\n \"b\": 2}"), ("c.json", "{\"a\": 1 /* x */}"), ("tsconfig.json", "{\"a\": [1,],}")] {
+        let s = Editor.open(name, text.clone())
+        s.find_data()
+        assert s.data.problems.is_empty()
+        assert !s.has_strip()
+        s.show_as(.Record, GEO)
+        assert s.data.view == .Text
+    }
+}

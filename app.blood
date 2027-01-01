@@ -45,6 +45,10 @@ pub struct App {
     /// A letter for each changed path, and a dot for each folder that holds one.
     pub marks: std.Map<str, str> = std.Map.new()
     pub todo: Option<Todo> = .None
+    /// The window's size and the width of a character, to know what shows before drawing it.
+    pub w: f32 = 1000.0
+    pub h: f32 = 720.0
+    pub cw: f32 = 8.0
 }
 
 pub fn App.of(move file: Editor) -> App { App { files: [move file] } }
@@ -221,6 +225,7 @@ pub fn App.on(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .ListKey { key, geo, h } => a.list_key(key, geo, h, mut cmds)
         .Edge { over, held } => { a.over_edge = over; a.sizing = held }
         .ListWidth(w) => a.list_w = w
+        .Size { w, h, cw } => { a.w = w; a.h = h; a.cw = cw }
         .Fresh(found) => {
             a.refresh(move found)
             a.todo = .Some(.List)

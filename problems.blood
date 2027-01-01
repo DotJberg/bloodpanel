@@ -1,0 +1,223 @@
+/// Finds where a data file breaks its format's rules, and says so in plain words. No I/O.
+namespace bloodpanel
+
+pub struct Problem {
+    /// The row it's in, for tables and records.
+    pub row: u64
+    pub line: u64
+    /// Bytes from the start of the line.
+    pub at: u64
+    pub what: str
+}
+
+/// A badly broken file doesn't need every last problem listed.
+priv const MOST_PROBLEMS: u64 = 10_000
+
+fn Editor.note_problem(mut s: Editor, row: u64, at: u64, move what: str) {
+    if s.data.problems.len() >= MOST_PROBLEMS { return }
+    let line = s.buf.line_of(at)
+    s.data.problems.push(Problem { row, line, at: std.num.min(at, s.buf.line_end(line)) - s.buf.starts[line], what: move what })
+}
+
+/// The innermost bracket that's opened and never closed.
+fn unclosed(text: str) -> Option<u64> {
+    let open: Vec<u64> = []
+    let i: u64 = 0
+    while i < text.len() {
+        let c = text.byte(i)
+        if c == '"' {
+            i += 1
+            while i < text.len() && text.byte(i) != '"' { i += if text.byte(i) == '\\' { 2 } else { 1 } }
+        } else if c == '[' || c == '{' { open.push(i) }
+        else if c == ']' || c == '}' { open.truncate(open.len().saturating_sub(1)) }
+        i += 1
+    }
+    if open.is_empty() { .None } else { .Some(open[open.len() - 1]) }
+}
+
+/// Where quoted text that starts at `from` goes wrong, and how.
+fn explain_text(text: str, from: u64) -> (u64, str) {
+    let fine: Vec<u8> = ['"', '\\', '/', 'b', 'f', 'n', 'r', 't', 'u']
+    let i = from + 1
+    while i < text.len() {
+        let c = text.byte(i)
+        if c == '"' { break }
+        if c == '\n' || c == '\r' { return (from, "This quote isn't closed by the end of its line.") }
+        if c == '\t' { return (i, "A tab inside quotes has to be written as \\t.") }
+        if c < 32 { return (i, "There's a hidden character here that JSON doesn't allow.") }
+        if c == '\\' {
+            let next = if i + 1 < text.len() { text.byte(i + 1) } else { 0 }
+            if !fine.contains(next) { return (i, "This backslash isn't followed by something JSON knows. Write \\\\ for a plain backslash.") }
+            if next == 'u' {
+                for k in i + 2..i + 6 { if k >= text.len() || !is_hex(text.byte(k)) { return (i, "\\u needs four digits after it.") } }
+            }
+            i += 1
+        }
+        i += 1
+    }
+    (from, "Something in these quotes isn't valid.")
+}
+
+fn is_hex(c: u8) -> bool { (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F') }
+
+/// Turns the parser's complaint into where the mistake most likely is, and what it is.
+pub fn explain(text: str, e: std.json.Bad) -> (u64, str) {
+    let at = std.num.min(e.at, text.len())
+    let c = if at < text.len() { text.byte(at) } else { 0 }
+    if e.found is .End {
+        if c == '"' { return (at, "This quote is never closed.") }
+        if unclosed(text) is .Some(open) { return (open, if text.byte(open) == '[' { "This [ is never closed." } else { "This \u{7B} is never closed." }) }
+        return (at, "This ends too early.")
+    }
+    // The last thing before this, where a missing comma belongs.
+    let back = at
+    while back > 0 && text.byte(back - 1) <= 32 { back -= 1 }
+    let before = if back > 0 { text.byte(back - 1) } else { 0 }
+    let last = text.floor_char_boundary(back.saturating_sub(1))
+    let closes = c == '}' || c == ']'
+    if closes && before == ',' { return (last, "There's an extra comma here.") }
+    if c == ',' { return (at, if before == ':' { "There's a value missing before this comma." } else { "There's an extra comma here." }) }
+    if e.expected.starts_with("`,`") {
+        if closes { return (at, if c == '}' { "This \u{7D} closes a list, which needs a ]." } else { "This ] closes an object, which needs a \u{7D}." }) }
+        return (last, "There's a comma missing after this.")
+    }
+    if e.expected == "`:`" { return (last, "There's a colon and a value missing after this.") }
+    if c == '\'' { return (at, "JSON needs double quotes, not single ones.") }
+    if c == '"' { return explain_text(text, at) }
+    if e.expected == "str" { return (at, "Names need double quotes around them.") }
+    if closes { return (at, "There's a value missing before this.") }
+    if c == '-' || (c >= '0' && c <= '9') { return (at, "This number isn't written the way JSON needs.") }
+    let end = at
+    while end < text.len() && end < at + 24 && word_kind(text.byte(end)) == 1 { end += 1 }
+    end = text.floor_char_boundary(end)
+    (at, match text[at..end] {
+        "True" => "JSON writes this as true."
+        "False" => "JSON writes this as false."
+        "None" => "JSON writes this as null."
+        "" => "This doesn't belong here."
+        word => "JSON doesn't have $word. Text needs double quotes around it."
+    })
+}
+
+/// What's wrong with one JSON value, if anything.
+pub fn json_problem(text: str) -> Option<(u64, str)> {
+    let p = std.json.Pull.new(text)
+    let read: Result<(), std.json.Bad> = try p.skip_value()
+    if read is .Err(e) { return .Some(explain(text, e)) }
+    let at = p.offset()
+    while at < text.len() && text.byte(at) <= 32 { at += 1 }
+    if at < text.len() { .Some((at, "There's something extra after the end.")) } else { .None }
+}
+
+/// JSON with comments or trailing commas on purpose, as some settings files have.
+pub fn is_relaxed(path: str, text: str, at: u64) -> bool {
+    let name: str = std.path.file_name(path) ?? ""
+    if name.starts_with("tsconfig") || name.starts_with("jsconfig") || path.contains("/.vscode/") { return true }
+    // A missing comma is reported just before the comment that was in its way.
+    let i = at
+    if i < text.len() && text.byte(i) != '/' { i += 1 }
+    while i < text.len() && text.byte(i) <= 32 { i += 1 }
+    i + 1 < text.len() && text.byte(i) == '/' && (text.byte(i + 1) == '/' || text.byte(i + 1) == '*')
+}
+
+// Showing them.
+
+/// Problems get a strip under the file until they're gone or someone hides it. So does the news
+/// that the last one is fixed, because the table or records come back on saving.
+pub fn Editor.has_strip(s: Editor) -> bool {
+    !s.data.hidden && s.conflicts.is_empty() && (s.data.problems.len() > 0 || (s.data.waiting && s.data.view == .Text))
+}
+
+/// Which problem the strip is about: the one you're on, or the next one down, and whether you're on it.
+pub fn Editor.problem_here(s: Editor) -> (u64, bool) {
+    let text = s.data.view == .Text
+    let here = if text { s.buf.line_of(s.sel.caret) } else { s.data.row }
+    for i in 0..s.data.problems.len() {
+        let p = s.data.problems[i]
+        let place = if text { p.line } else { p.row }
+        if place >= here { return (i, place == here) }
+    }
+    (0, false)
+}
+
+/// The problem on a line or a row.
+pub fn Data.problem_at(d: Data, place: u64, rows: bool) -> Option<view Problem> from { d } {
+    let (lo, hi) = (0u64, d.problems.len())
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if (if rows { d.problems[mid].row } else { d.problems[mid].line }) < place { lo = mid + 1 } else { hi = mid }
+    }
+    if lo >= d.problems.len() || (if rows { d.problems[lo].row } else { d.problems[lo].line }) != place { return .None }
+    d.problems.get_view(lo)
+}
+
+/// Puts the caret on a problem in the text.
+fn Editor.caret_to_problem(mut s: Editor, i: u64) {
+    if i >= s.data.problems.len() { return }
+    let line = std.num.min(s.data.problems[i].line, s.buf.lines() - 1)
+    let at = std.num.min(s.buf.starts[line] + s.data.problems[i].at, s.buf.line_end(line))
+    s.on_old = false
+    s.move_to(s.buf.text().floor_char_boundary(at), false)
+}
+
+fn Editor.next_problem(mut s: Editor, geo: Geo) {
+    let n = s.data.problems.len()
+    if n == 0 { return }
+    let (i, on) = s.problem_here()
+    let to = if on { (i + 1) % n } else { i }
+    if s.data.view == .Text {
+        s.show_line(std.num.min(s.data.problems[to].line, s.buf.lines() - 1), 0, geo)
+        s.caret_to_problem(to)
+        s.reveal(geo)
+    } else { s.go(s.data.problems[to].row, geo) }
+}
+
+/// Goes back to text when a file is too broken for a table or records, with the caret on the
+/// first problem.
+pub fn Editor.settle(mut s: Editor) {
+    if s.data.view == .Text || !s.data.blocked { return }
+    s.data.view = .Text
+    s.data.waiting = s.data.problems.len() > 0
+    s.data.hidden = false
+    s.start_at_problem()
+}
+
+/// Opens on the first problem. The window's size isn't known here, but ten lines down fits in any.
+fn Editor.start_at_problem(mut s: Editor) {
+    s.caret_to_problem(0)
+    s.top = s.buf.line_of(s.sel.caret).saturating_sub(10).to_f64() * LINE_H.to_f64()
+}
+
+/// Keeps problems on their lines while the text around them changes. They're looked for again
+/// once the typing stops.
+pub fn Data.shift_problems(mut d: Data, t: Touched) {
+    for i in 0..d.problems.len() {
+        let line = d.problems[i].line.to_i64()
+        if line >= t.end.to_i64() - t.shift { d.problems[i].line = (line + t.shift).to_u64() }
+        else if line > t.from.to_i64() { d.problems[i].line = std.num.min(d.problems[i].line, t.end.saturating_sub(1)) }
+    }
+}
+
+fn draw_strip(s: Editor, mut v: ui.View<Msg>, geo: Geo) {
+    let d = s.data
+    let n = d.problems.len()
+    let look = v.style(ui.Style { bg: .Some(rgb(if n > 0 { 0x2A2224 } else { 0x1A2A1A })), pad: ui.Insets.xy(PAD, 0.0) })
+    let words = v.style(ui.Style { color: .Some(rgb(0xF4EFEA)) })
+    let quiet = v.style(ui.Style { color: .Some(rgb(0xB8B0AA)) })
+    let small = ui.kit.ButtonStyle { size: .Sm }
+    let best = if d.is_table() { "as a table" } else { "as records" }
+    v.row("bar", ui.Box { h: .Fixed(BAR_H), align: .Center, gap: 8.0, style: look }) { mut v =>
+        if n == 0 {
+            v.text_box("say", "Everything's fixed. Save to show it $best.", .Fill, .Hug, words)
+            ui.kit.button(mut v, "show", "Show $best now", small, .Dark, .Show { view: d.best(), geo })
+            return
+        }
+        let (i, on) = s.problem_here()
+        let p = d.problems[i]
+        v.text_box("say", "${if d.view == .Text { "Line ${grouped(p.line + 1)}" } else if d.view == .Table { "Row ${grouped(p.row + 1)}" } else { "Record ${grouped(p.row + 1)}" }}: ${p.what}", .Fill, .Hug, words)
+        if n > 1 { v.text("count", "${grouped(i + 1)} of ${grouped(n)}${if n == MOST_PROBLEMS { "+" } else { "" }}", quiet) }
+        if n > 1 || !on { ui.kit.button(mut v, "next", if on { "Next problem" } else { "Go to problem" }, small, .Dark, .NextProblem(geo)) }
+        if d.view != .Text { ui.kit.button(mut v, "fix", "Fix in text", small, .Dark, .FixProblem(geo)) }
+        ui.kit.button(mut v, "hide", "Hide", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, .Dark, .HideProblems)
+    }
+}

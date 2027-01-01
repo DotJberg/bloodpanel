@@ -40,20 +40,172 @@ pub fn load(path: str) -> Result<Loaded, str> needs { std.sys.Fs } {
     }
 }
 
+/// Parquet is known by its name or by how it starts, whatever it's called.
+fn is_parquet(path: str) -> bool needs { std.sys.Fs } {
+    if std.text.ascii_lower_str(path).ends_with(".parquet") { return true }
+    let st = stat_real(path)
+    if !(st is .Some(f) && f.kind is .File && f.len >= 12) { return false }
+    let fd: std.os.Fd = std.sys.Fs.open(path, .Read) ?? return false
+    defer std.sys.Fs.close_quiet(move fd)
+    let head: Option<Vec<u8>> = try std.sys.Fs.read_exact_at(fd, 0, 4)
+    if head is .Some(four) { std.text.from_utf8_lossy(four) == "PAR1" } else { false }
+}
+
+/// Opens a Parquet file as a table. Only the parts that show are ever read.
+fn open_parquet(path: str) -> Result<Editor, str> needs { std.sys.Fs } {
+    let s = Editor.open(path, "")
+    s.stamp = stamp_of(path)
+    if s.stamp is .None { return .Err("there's no file at $path") }
+    s.locked = .Some("Parquet files can't be edited here.")
+    s.set_parquet()?
+    .Ok(move s)
+}
+
+fn Editor.set_parquet(mut s: Editor) -> Result<(), str> needs { std.sys.Fs } {
+    let read: Result<Parquet, Broken> = try Parquet.open(s.path)
+    let p = match move read {
+        .Ok(p) => move p
+        .Err(.Damaged) => return .Err("${s.name} is damaged, or isn't a Parquet file")
+        .Err(.Needs(what)) => return .Err("${s.name} uses $what, which BloodPanel can't read yet")
+    }
+    let d = Data { view: if s.data.view == .Text { .Table } else { s.data.view }, count: p.count, row: s.data.row, col: s.data.col, top: s.data.top, left: s.data.left }
+    for c in p.columns() { d.names.push(p.nodes[c].name.clone()) }
+    d.row = std.num.min(d.row, d.count.saturating_sub(1))
+    d.col = std.num.min(d.col, d.names.len().saturating_sub(1))
+    d.source = .Parquet(move p)
+    s.data = move d
+    .Ok(())
+}
+
 pub fn open(path: str) -> Result<Editor, str> needs { std.sys.Fs } {
+    if is_parquet(path) { return open_parquet(path) }
     let file = load(path)?
     let s = Editor.open(path, move file.text)
     s.locked = move file.locked
     s.stamp = file.stamp
     s.check_head()
+    s.find_data()
     .Ok(move s)
+}
+
+/// Rows `from..end` of some columns, as the file has them: JSON for Parquet, and plain text for CSV.
+fn Editor.fetch(mut s: Editor, from: u64, end: u64, lo: u64, hi: u64) -> Vec<Vec<str>> needs { std.sys.Fs } {
+    let out: Vec<Vec<str>> = []
+    if s.data.source is .Delimited(c) {
+        for row in from..end {
+            let fields = fields_of(s.buf.text(), s.data.rows[row], c)
+            fields.truncate(hi)
+            fields.drop_front(std.num.min(lo, fields.len()))
+            out.push(move fields)
+        }
+        return out
+    }
+    let source = std.mem.replace(mut s.data.source, .None)
+    if move source is .Parquet(p) {
+        let columns: Vec<u64> = []
+        for i in lo..hi { columns.push(p.columns()[i]) }
+        out = p.read(from, end, columns)
+        if p.trouble is .Some(why) && s.bar is .None {
+            s.bar = .Note(match why {
+                .Damaged => "Part of this file is damaged, so some values can't be shown."
+                .Needs(what) => "Some values can't be shown: this file uses $what."
+            })
+        }
+        p.trouble = .None
+        s.data.source = .Parquet(move p)
+    }
+    out
+}
+
+/// Fetches what a table or a record is about to show.
+pub fn App.ready(mut a: App) needs { std.sys.Fs } {
+    if a.at >= a.files.len() { return }
+    if a.files[a.at].data.look { a.files[a.at].look_again(layout(a, a.w, a.h, a.cw).geo) }
+    if a.files[a.at].data.view == .Text { return }
+    a.files[a.at].index()
+    a.files[a.at].settle()
+    // Going back to text changes the layout, so look again.
+    let geo = layout(a, a.w, a.h, a.cw).geo
+    match a.files[a.at].data.view {
+        .Text => ()
+        .Table => a.files[a.at].ready_table(geo)
+        .Record => a.files[a.at].ready_record(geo)
+    }
+}
+
+fn Editor.ready_table(mut s: Editor, geo: Geo) needs { std.sys.Fs } {
+    let json = s.data.source is .Parquet(_)
+    let (count, width) = (s.data.count, s.data.names.len())
+    if s.data.wants.is_empty() {
+        let hi = std.num.min(width, MEASURED)
+        s.data.from = 0
+        s.data.from_col = 0
+        s.data.cells = cells_of(s.fetch(0, std.num.min(count, 50), 0, hi), json)
+        s.data.cells.append_move(cells_of(s.fetch(std.num.max(count.saturating_sub(50), std.num.min(count, 50)), count, 0, hi), json))
+        s.data.measure()
+        s.data.cells.clear()
+    }
+    s.data.clamp(geo)
+    let (first, end) = s.data.seen(geo)
+    let (lo, hi) = s.data.seen_cols(s.data.edges(geo.w, geo.cw), geo)
+    let d = s.data
+    let have_cols = if d.cells.is_empty() { 0 } else { d.cols }
+    if d.cells.len() > 0 && first >= d.from && end <= d.from + d.cells.len() && lo >= d.from_col && hi <= d.from_col + have_cols { return }
+    // A screenful extra on each side, so most scrolling needs nothing new.
+    let more = end - first
+    let (from, to) = (first.saturating_sub(more), std.num.min(end + more, count))
+    let (left, right) = (lo.saturating_sub(4), std.num.min(hi + 4, width))
+    let cells = cells_of(s.fetch(from, to, left, right), json)
+    s.data.cells = move cells
+    s.data.from = from
+    s.data.from_col = left
+    s.data.cols = right - left
+}
+
+fn cells_of(rows: [Vec<str>], json: bool) -> Vec<Vec<Cell>> {
+    let out: Vec<Vec<Cell>> = []
+    for row in rows {
+        let cells: Vec<Cell> = []
+        for text in row { cells.push(cell_of(text, json)) }
+        out.push(move cells)
+    }
+    out
+}
+
+fn Editor.ready_record(mut s: Editor, geo: Geo) needs { std.sys.Fs } {
+    let (row, wide) = (s.data.row, page_w(geo))
+    if s.data.made == .Some((row, wide)) { return }
+    // Opening a record from the table goes to the picked column. Changing the width stays put.
+    let same = if s.data.made is .Some((was, _)) { was == row } else { false }
+    let top = if same && s.data.page.len() > 0 { s.data.page[0].top } else { 0.0 }
+    let json = if s.data.source is .Parquet(_) {
+        let read = s.fetch(row, std.num.min(row + 1, s.data.count), 0, s.data.names.len())
+        if read.len() > 0 { object_of(s.data.names, read[0], false) } else { "{}" }
+    } else { s.record(row) }
+    s.data.make_page(json, wide)
+    if s.data.made is .None && s.data.is_table() && s.data.col < s.data.tops.len() && s.data.page.len() > 0 {
+        top = s.data.page[0].buf.line_of(s.data.tops[s.data.col]).to_f64() * LINE_H.to_f64()
+    }
+    s.data.made = .Some((row, wide))
+    s.data.page[0].top = top
+    s.data.page[0].clamp(geo)
+}
+
+/// The picked cell in full.
+fn Editor.picked_cell(mut s: Editor) -> str needs { std.sys.Fs } {
+    let (row, col) = (s.data.row, s.data.col)
+    if row >= s.data.count || col >= s.data.names.len() { return "" }
+    let json = s.data.source is .Parquet(_)
+    let read = s.fetch(row, row + 1, col, col + 1)
+    if read.is_empty() || read[0].is_empty() { return "" }
+    if json { plain_of(read[0][0]) } else { read[0][0].clone() }
 }
 
 /// Opens a file, or a folder with its list showing.
 pub fn open_any(path: str) -> Result<App, str> needs { std.sys.Fs } {
     let st = stat_real(path)
     if !(st is .Some(f) && f.kind is .Dir) { return .Ok(App.of(open(path)?)) }
-    let a = App { root: std.sys.Fs.resolve(path) ?? return .Err("can't open $path"), list: true }
+    let a = App { w: 1280.0, h: 800.0, root: std.sys.Fs.resolve(path) ?? return .Err("can't open $path"), list: true }
     a.items = list_folder(a.root, 0, a.unfolded)
     .Ok(move a)
 }
@@ -105,6 +257,7 @@ fn App.show(mut a: App, path: str, diff: bool, geo: Geo) needs { std.sys.Fs } {
             }
         }
     }
+    if diff { a.files[a.at].show_as(.Text, geo) }
     if diff && a.files[a.at].conflicts.len() > 0 {
         a.files[a.at].show_line(a.files[a.at].conflicts[0].start, 0, geo)
     } else if diff && a.files[a.at].hunks.len() > 0 {
@@ -155,19 +308,26 @@ fn Editor.save(mut s: Editor) needs { std.sys.Fs, std.os.Libc } {
         return
     }
     match write(s.path, s.buf.text()) {
-        .Ok(_) => { s.stamp = stamp_of(s.path); s.buf.mark_saved(); s.bar = .None }
+        .Ok(_) => { s.stamp = stamp_of(s.path); s.buf.mark_saved(); s.bar = .None; s.data.look = true }
         .Err(why) => { s.bar = .Note("Couldn't save ${s.name}: $why."); s.closing = false }
     }
 }
 
 /// Takes the version on disk. Undo still brings back what was here before.
 fn Editor.reload(mut s: Editor) needs { std.sys.Fs } {
+    if s.data.source is .Parquet(_) {
+        let now = stamp_of(s.path)
+        if s.set_parquet() is .Err(why) { s.bar = .Note("Couldn't reload: $why.") } else { s.bar = .None }
+        s.stamp = now
+        return
+    }
     match load(s.path) {
         .Ok(file) => {
             if file.text != s.buf.text() { s.sel = s.buf.adopt(file.text, s.sel) }
             s.stamp = file.stamp
             s.locked = file.locked.clone()
             s.buf.mark_saved()
+            s.data.look = true
         }
         .Err(why) => s.bar = .Note("Couldn't reload: $why.")
     }
@@ -178,6 +338,8 @@ fn Editor.check_disk(mut s: Editor) needs { std.sys.Fs } {
     if now == s.stamp { return }
     if now is .None {
         s.stamp = .None
+        // There's no way to put back a file that can't be saved from here.
+        if s.locked is .Some(_) { s.bar = .Note("${s.name} was deleted or moved."); return }
         s.buf.mark_unsaved()
         s.bar = .Note("${s.name} was deleted or moved. Save to put it back.")
     } else if s.buf.dirty() {
@@ -196,6 +358,7 @@ pub fn App.perform(mut a: App, mut cmds: ui.Cmds<Msg>, host: u64) needs { ui.Win
     }
     if a.at >= a.files.len() { return }
     a.files[a.at].perform(host)
+    a.ready()
     if a.files[a.at].closing && !a.files[a.at].buf.dirty() {
         a.files[a.at].closing = false
         a.close_next(mut cmds)
@@ -207,6 +370,7 @@ fn Editor.perform(mut s: Editor, host: u64) needs { ui.WindowHost, std.sys.Fs, s
     let .Some(todo) = std.mem.take(mut s.todo) else { return }
     match todo {
         .Copy(text) => { let _ = ui.engine.host_clipboard_write(host, text) }
+        .CopyCell => { let _ = ui.engine.host_clipboard_write(host, s.picked_cell()) }
         .Paste => { if ui.engine.host_clipboard_read(host) is .Some(text) { s.paste(text) } }
         .Save => s.save()
         .CheckDisk => { s.check_disk(); s.check_head() }

@@ -1,0 +1,685 @@
+/// Files that hold rows: CSV, TSV, JSONL and Parquet as a table or one record at a time. No I/O:
+/// `disk.blood` fetches what shows.
+namespace bloodpanel
+
+/// How a file is shown. Only text can be edited.
+@derive(Copy, Eq, Show)
+pub enum View { Text, Table, Record }
+
+pub enum Source {
+    None
+    /// CSV or TSV, with what goes between the fields.
+    Delimited(u8)
+    /// JSONL: a record on every line.
+    Lines
+    /// JSON: a list of records, or one record.
+    Json
+    Parquet(Parquet)
+}
+
+/// A value as the table shows it: one line, and cut short when it's long.
+pub struct Cell { pub text: str, pub tone: syntax.Tone }
+
+/// A column that fits this many characters doesn't grow any further, unless there's room to spare.
+priv const COLUMN_MOST: u64 = 40
+/// The widest line of text in a record. Longer ones are hard to read.
+priv const PAGE_MOST: u64 = 100
+/// The most text a record's page holds.
+priv const PAGE_BYTES: u64 = 8_388_608
+priv const CELL_BYTES: u64 = 2000
+/// Columns past this many are as wide as their names instead of what's in them.
+pub const MEASURED: u64 = 100
+
+pub struct Data {
+    pub source: Source = .None
+    pub view: View = .Text
+    /// Where each row is in the text, for the formats that are text.
+    pub rows: Vec<(u64, u64)> = []
+    pub count: u64 = 0
+    pub names: Vec<str> = []
+    /// Where the file breaks its format's rules, top to bottom.
+    pub problems: Vec<Problem> = []
+    /// It's too broken to show as anything but text.
+    pub blocked: bool = false
+    /// It's shown as text only because of its problems, so it stops being text once they're fixed.
+    pub waiting: bool = false
+    /// Someone closed the strip about problems.
+    pub hidden: bool = false
+    /// The file was just saved or read again, so look at it again.
+    pub look: bool = false
+    /// The text as of the last tick, to tell when typing has stopped.
+    paused: Option<u64> = .None
+    /// `Buffer.rev` of the text that `rows` belongs to.
+    priv indexed: Option<u64> = .None
+    /// The picked cell, or the record on screen.
+    pub row: u64 = 0
+    pub col: u64 = 0
+    pub top: f64 = 0.0
+    pub left: f64 = 0.0
+    /// For each column: how many characters it would like, and whether it's nearly all numbers.
+    pub wants: Vec<(u64, bool)> = []
+    /// The cells fetched so far, starting at row `from` and column `from_col`.
+    pub cells: Vec<Vec<Cell>> = []
+    pub from: u64 = 0
+    pub from_col: u64 = 0
+    pub cols: u64 = 0
+    /// The record on screen laid out as text, and the row and width it was made for.
+    pub page: Vec<Editor> = []
+    pub made: Option<(u64, u64)> = .None
+    /// Where each top field starts in `page`, to open a record at the cell that was picked.
+    pub tops: Vec<u64> = []
+    /// The record isn't valid JSON, so it's shown as it is.
+    pub odd: bool = false
+    /// A row number being typed.
+    pub typed: str = ""
+}
+
+pub fn Data.is_table(d: Data) -> bool { d.source is .Delimited(_) || d.source is .Parquet(_) }
+
+/// How a file is shown when it's not text.
+pub fn Data.best(d: Data) -> View { match d.source { .None => .Text, .Lines | .Json => .Record, _ => .Table } }
+
+// Finding the rows.
+
+/// What kind of rows a file holds, from its name, and how to show it first.
+pub fn Editor.find_data(mut s: Editor) {
+    let name = std.text.ascii_lower_str(s.path)
+    if s.buf.len() == 0 { return }
+    if name.ends_with(".csv") { s.data.source = .Delimited(separator(s.buf.text())) }
+    else if name.ends_with(".tsv") || name.ends_with(".tab") { s.data.source = .Delimited('\t') }
+    else if name.ends_with(".jsonl") || name.ends_with(".ndjson") { s.data.source = .Lines }
+    else if name.ends_with(".json") { s.data.source = .Json }
+    else { return }
+    s.index()
+    if !s.conflicts.is_empty() { return }
+    // JSON is often settings or code, so it starts as text.
+    if s.data.source is .Json { s.data.waiting = s.data.problems.len() > 0; s.start_at_problem(); return }
+    s.data.view = s.data.best()
+    s.settle()
+}
+
+/// Looks for problems again once the typing has stopped for a moment.
+pub fn Editor.check_format(mut s: Editor) {
+    let rev: Option<u64> = .Some(s.buf.rev())
+    if s.data.view == .Text && s.data.paused == rev { s.index() }
+    s.data.paused = rev
+}
+
+/// What separates the fields of a file called CSV: whichever shows up most in its first line.
+fn separator(text: str) -> u8 {
+    let (best, most) = (44u8, 0u64)
+    let all: Vec<u8> = [',', ';', '\t', '|']
+    for c in all {
+        let n: u64 = 0
+        let quoted = false
+        for i in 0..text.len() {
+            let b = text.byte(i)
+            if b == '"' { quoted = !quoted }
+            if b == '\n' && !quoted { break }
+            if b == c && !quoted { n += 1 }
+        }
+        if n > most { best = c; most = n }
+    }
+    best
+}
+
+fn is_number(text: str) -> bool {
+    let (digits, e) = (false, false)
+    if text.len() > 40 { return false }
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if c >= '0' && c <= '9' { digits = true }
+        else if c == '-' || c == '+' { if i > 0 && text.byte(i - 1) != 'e' && text.byte(i - 1) != 'E' { return false } }
+        else if c == 'e' || c == 'E' { if !digits || e { return false }; e = true }
+        else if c != '.' || e { return false }
+    }
+    digits
+}
+
+/// The fields of one CSV row.
+pub fn fields_of(text: str, row: (u64, u64), separator: u8) -> Vec<str> {
+    let out: Vec<str> = []
+    let spans: Vec<csv.FieldSpan> = []
+    let opts = csv.Options { delimiter: separator, track_lines: false }
+    let data: [u8] = text[row.0..row.1]
+    let found: Option<Option<csv.Row>> = try csv.parse_row(data, 0, opts, 1, mut spans)
+    if !(found is .Some(.Some(_))) { return out }
+    for f in spans {
+        if f.quoting is .Escaped {
+            let whole = std.bytes.Bytes.new()
+            csv.unescape_into(data, opts, f.start, f.end, mut whole)
+            out.push(whole.into_str_lossy())
+        } else { out.push(std.text.from_utf8_lossy(data[f.start..f.end])) }
+    }
+    out
+}
+
+/// Finds the rows and the problems again if the text is different from last time.
+pub fn Editor.index(mut s: Editor) {
+    if s.data.source is .None || s.data.source is .Parquet(_) || s.data.indexed == .Some(s.buf.rev()) { return }
+    s.data.indexed = .Some(s.buf.rev())
+    s.data.cells.clear()
+    s.data.wants.clear()
+    s.data.made = .None
+    let text = s.buf.text()
+    let rows: Vec<(u64, u64)> = []
+    let names: Vec<str> = []
+    // The row, the place in the text, and what's wrong there.
+    let wrong: Vec<(u64, u64, str)> = []
+    let blocked = false
+    match s.data.source {
+        .Delimited(c) => {
+            let at = csv.bom_len(text)
+            let base = at
+            let (most, usual) = (0u64, 0u64)
+            let opts = csv.Options { delimiter: c, track_lines: false }
+            let read: Result<(), csv.Error> = try csv.for_each_row(text[at..text.len()], opts) { row, _ =>
+                let from = at
+                at = base + row.next
+                // A blank line between rows isn't a row.
+                if usual != 1 && at - from <= 2 && text.byte(from) < 32 { return }
+                if rows.is_empty() { usual = row.fields } else if row.fields != usual && wrong.len() < MOST_PROBLEMS {
+                    wrong.push((rows.len(), from, "This row has ${row.fields} ${if row.fields == 1 { "value" } else { "values" }}, but the first line has $usual."))
+                }
+                rows.push((from, at))
+                most = std.num.max(most, row.fields)
+            }
+            if read is .Err(e) {
+                blocked = true
+                wrong.push(match e {
+                    // The offset is just past the quote.
+                    .UnclosedQuote { offset, .. } => (0, (base + offset).saturating_sub(1), "This quote is never closed.")
+                    .FieldTooLarge { offset, .. } => (0, base + offset, "This value is over 16 MB, which is too big for a table.")
+                    .TooManyFields { offset, .. } => (0, base + offset, "This row has over 65,536 values, which is too many for a table.")
+                    .BareQuote { offset, .. } | .TrailingAfterQuote { offset, .. } => (0, base + offset, "The quotes here don't match up.")
+                })
+            }
+            if rows.len() > 0 {
+                let first = fields_of(text, rows[0], c)
+                // The first row is names, unless it starts with a number like the rows below it.
+                if first.len() > 0 && !is_number(first[0]) {
+                    rows.drop_front(1)
+                    names = move first
+                    for i in 0..wrong.len() { wrong[i].0 = wrong[i].0.saturating_sub(1) }
+                }
+            }
+            for _ in names.len()..most { names.push("") }
+            for i in 0..names.len() { if names[i] == "" { names[i] = "Column ${i + 1}" } }
+        }
+        .Lines => for i in 0..s.buf.lines() {
+            let (from, end) = (s.buf.starts[i], s.buf.line_end(i))
+            let k = from
+            while k < end && text.byte(k) <= 32 { k += 1 }
+            if k == end { continue }
+            if wrong.len() < MOST_PROBLEMS && json_problem(text[k..end]) is .Some((at, what)) { wrong.push((rows.len(), k + at, move what)) }
+            rows.push((k, end))
+        }
+        _ => ()
+    }
+    // Not one good record, so this isn't really JSONL yet.
+    if s.data.source is .Lines && wrong.len() == rows.len() { blocked = true }
+    match s.data.source {
+        .Json => {
+            let base: u64 = if text.starts_with("\u{FEFF}") { 3 } else { 0 }
+            if json_problem(text[base..text.len()]) is .Some((at, what)) {
+                blocked = true
+                if !is_relaxed(s.path, text, base + at) { wrong.push((0, base + at, move what)) }
+            } else {
+                let p = std.json.Pull.new(text[base..text.len()])
+                let listed: Option<()> = try items(mut p, mut rows)
+                for i in 0..rows.len() { rows[i] = (rows[i].0 + base, rows[i].1 + base) }
+                if listed is .None || rows.is_empty() { rows.clear(); rows.push((base, text.len())) }
+            }
+        }
+        _ => ()
+    }
+    s.data.count = rows.len()
+    s.data.rows = move rows
+    s.data.names = move names
+    s.data.problems.clear()
+    s.data.row = std.num.min(s.data.row, s.data.count.saturating_sub(1))
+    s.data.col = std.num.min(s.data.col, s.data.names.len().saturating_sub(1))
+    for (row, at, what) in wrong { s.note_problem(row, at, what.clone()) }
+    s.data.blocked = blocked || (s.data.count == 0 && s.data.names.is_empty())
+}
+
+/// Where each item of a JSON list is.
+fn items(mut p: std.json.Pull, mut rows: Vec<(u64, u64)>) fails { std.json.Bad } {
+    p.enter_array()?
+    while p.next_elem_kind()? is .Some(_) {
+        let from = p.offset()
+        p.skip_value()?
+        rows.push((from, p.offset()))
+    }
+}
+
+/// The record at `row` of a text format, as JSON.
+pub fn Editor.record(s: Editor, row: u64) -> str {
+    if row >= s.data.rows.len() { return "" }
+    let (from, end) = s.data.rows[row]
+    let .Delimited(c) = s.data.source else { return s.buf.text()[from..end].clone() }
+    object_of(s.data.names, fields_of(s.buf.text(), (from, end), c), true)
+}
+
+/// A JSON object from names and values. Values are JSON already unless `plain`.
+pub fn object_of(names: [str], values: [str], plain: bool) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("{")
+    for i in 0..values.len {
+        if i > 0 { out.push_str(",") }
+        std.json.push_str(mut out, if i < names.len { names[i] } else { "Column ${i + 1}" })
+        out.push_str(":")
+        if plain { std.json.push_str(mut out, values[i]) } else { out.push_str(values[i]) }
+    }
+    out.push_str("}")
+    out.into_str_lossy()
+}
+
+// The table.
+
+/// Text in a string, decoded. Any other JSON stays as it is.
+pub fn plain_of(json: str) -> str {
+    if !json.starts_with("\"") || json.len() < 2 { return json.clone() }
+    std.json.key_str(json[1..json.len() - 1]) ?? json.clone()
+}
+
+fn one_line(text: str) -> str {
+    let end = text.floor_char_boundary(std.num.min(text.len(), CELL_BYTES))
+    let out = text[0..end].clone().replace("\r\n", " ").replace("\n", " ").replace("\t", " ")
+    if end < text.len() { out.push("\u{2026}") }
+    out
+}
+
+pub fn cell_of(text: str, json: bool) -> Cell {
+    if !json { return Cell { text: one_line(text), tone: if is_number(text) { .Number } else { .Plain } } }
+    let tone: syntax.Tone = if text.starts_with("\"") { .Plain }
+        else if text == "null" { .Comment }
+        else if text.starts_with("{") || text.starts_with("[") { .Type }
+        else if text == "true" || text == "false" { .Keyword }
+        else { .Number }
+    Cell { text: one_line(plain_of(text)), tone }
+}
+
+/// Settles how wide columns are from a few rows at the start and end, so they don't move while scrolling.
+pub fn Data.measure(mut d: Data) {
+    if d.wants.len() > 0 { return }
+    for i in 0..d.names.len() {
+        let want = std.text.str_width(d.names[i])
+        let (numbers, other) = (0u64, 0u64)
+        if i >= d.from_col {
+            for row in d.cells {
+                if i - d.from_col >= row.len() { continue }
+                let cell = row[i - d.from_col]
+                want = std.num.max(want, std.num.min(cell.text.len(), 400))
+                if cell.tone is .Number { numbers += 1 } else if cell.text != "" && cell.text != "null" { other += 1 }
+            }
+        }
+        d.wants.push((std.num.max(want, 4), numbers > other * 4))
+    }
+}
+
+/// Where each column starts, in points, and where the last one ends. Columns with long values
+/// share any room that's left.
+pub fn Data.edges(d: Data, w: f32, cw: f32) -> Vec<f32> {
+    let most = COLUMN_MOST
+    let wide = std.num.max(w / cw, 1.0).to_u64()
+    for _ in 0..6 {
+        let (total, long) = (0u64, 0u64)
+        for (want, _) in d.wants { total += std.num.min(want, most) + 2; if want > most { long += 1 } }
+        if total >= wide || long == 0 { break }
+        most += (wide - total) / long
+    }
+    let out: Vec<f32> = [0.0]
+    let x: u64 = 0
+    for (want, _) in d.wants { x += std.num.min(want, most) + 2; out.push(x.to_f32() * cw) }
+    out
+}
+
+/// Height of the rows below the column names.
+pub fn table_h(geo: Geo) -> f32 { std.num.max(geo.h - HEAD_H, ROW_H) }
+
+/// The rows on screen.
+pub fn Data.seen(d: Data, geo: Geo) -> (u64, u64) {
+    let first = std.num.min((d.top / ROW_H.to_f64()).to_u64(), d.count)
+    (first, std.num.min(first + (table_h(geo) / ROW_H).to_u64() + 2, d.count))
+}
+
+/// The columns on screen.
+pub fn Data.seen_cols(d: Data, edges: [f32], geo: Geo) -> (u64, u64) {
+    let n = edges.len - 1
+    let (lo, hi) = (0u64, 0u64)
+    let left = d.left.to_f32()
+    while lo < n && edges[lo + 1] <= left { lo += 1 }
+    hi = lo
+    while hi < n && edges[hi] < left + geo.w { hi += 1 }
+    (lo, hi)
+}
+
+pub fn Data.clamp(mut d: Data, geo: Geo) {
+    let edges = d.edges(geo.w, geo.cw)
+    let tall = (d.count + 1).to_f64() * ROW_H.to_f64() - table_h(geo).to_f64()
+    d.top = std.num.clamp(d.top, 0.0, std.num.max(tall, 0.0))
+    d.left = std.num.clamp(d.left, 0.0, std.num.max((edges[edges.len() - 1] - geo.w).to_f64(), 0.0))
+}
+
+/// Picks a cell and scrolls it into view.
+fn Data.pick(mut d: Data, row: u64, col: u64, geo: Geo) {
+    d.row = std.num.min(row, d.count.saturating_sub(1))
+    d.col = std.num.min(col, d.names.len().saturating_sub(1))
+    let y = d.row.to_f64() * ROW_H.to_f64()
+    d.top = std.num.clamp(d.top, std.num.min(y + ROW_H.to_f64() - table_h(geo).to_f64(), y), y)
+    let edges = d.edges(geo.w, geo.cw)
+    if d.col + 1 < edges.len() {
+        let (x0, x1) = (edges[d.col].to_f64(), edges[d.col + 1].to_f64())
+        // A column wider than the window shows from its start.
+        if x1 > d.left + geo.w.to_f64() { d.left = x1 - geo.w.to_f64() }
+        if x0 < d.left { d.left = x0 }
+    }
+    d.clamp(geo)
+}
+
+// Moving around.
+
+/// Switches between text, table and record, staying on the same row.
+pub fn Editor.show_as(mut s: Editor, to: View, geo: Geo) {
+    let was = s.data.view
+    if was == to || s.data.source is .None { return }
+    s.data.typed = ""
+    if to == .Text {
+        if s.data.source is .Parquet(_) { return }
+        s.data.view = .Text
+        s.data.waiting = s.data.problems.len() > 0
+        s.data.page.clear()
+        s.data.made = .None
+        // JSON's rows mean little in the text, so leave that where it was.
+        if !(s.data.source is .Json) && s.data.row < s.data.rows.len() { s.show_line(s.buf.line_of(s.data.rows[s.data.row].0), 0, geo) }
+        return
+    }
+    s.data.view = to
+    s.index()
+    s.settle()
+    if s.data.view == .Text { return }
+    s.data.waiting = false
+    if was == .Text && !(s.data.source is .Parquet(_)) && s.data.count > 0 {
+        let (lo, hi) = (0u64, s.data.rows.len())
+        while hi - lo > 1 {
+            let mid = lo + (hi - lo) / 2
+            if s.data.rows[mid].0 <= s.sel.caret { lo = mid } else { hi = mid }
+        }
+        s.data.row = lo
+    }
+    if to == .Table { s.data.pick(s.data.row, s.data.col, geo) }
+}
+
+/// Goes to a row, with a little room above when it wasn't in view.
+fn Editor.go(mut s: Editor, row: u64, geo: Geo) {
+    let (first, end) = s.data.seen(geo)
+    if row < first || row + 2 >= end { s.data.top = row.saturating_sub(4).to_f64() * ROW_H.to_f64() }
+    let col = s.data.col
+    s.data.pick(row, col, geo)
+}
+
+/// After saving or reading the file again: brings the table or records back if problems were all
+/// that kept them away.
+pub fn Editor.look_again(mut s: Editor, geo: Geo) {
+    s.data.look = false
+    s.index()
+    if s.data.view != .Text { return }
+    if s.data.problems.len() > 0 { s.data.waiting = true }
+    else if s.data.waiting && !s.data.blocked && !s.diffing && s.conflicts.is_empty() { s.show_as(s.data.best(), geo) }
+}
+
+fn Editor.say_read_only(mut s: Editor) {
+    s.bar = .Note(if s.locked is .Some(why) { why.clone() } else { "You can only edit this file as text. Choose Show as text first." })
+}
+
+fn Editor.data_key(mut s: Editor, key: ui.KeyIn, mods: ui.Mods, geo: Geo) {
+    let (row, col, last) = (s.data.row, s.data.col, s.data.count.saturating_sub(1))
+    let table = s.data.view == .Table
+    let page = std.num.max((table_h(geo) / ROW_H).to_u64(), 2) - 1
+    match key {
+        .Char { ch } if mods.cmd => match ch {
+            's' | 'S' => s.todo = .Some(.Save)
+            'c' | 'C' if table => s.todo = .Some(.CopyCell)
+            'c' | 'C' | 'a' | 'A' if s.data.page.len() > 0 => {
+                s.data.page[0].shortcut(ch, false)
+                s.todo = std.mem.take(mut s.data.page[0].todo)
+            }
+            'v' | 'V' if mods.shift => s.show_as(.Text, geo)
+            'd' | 'D' => if !(s.base is .None) { s.show_as(.Text, geo); s.toggle_diff(geo) }
+            'x' | 'X' | 'v' | 'V' | 'z' | 'Z' => s.say_read_only()
+            _ => ()
+        }
+        .Escape => {
+            if s.data.typed != "" { s.data.typed = "" }
+            else if !(s.bar is .None) { s.bar = .None; s.closing = false }
+            else if !table && s.data.is_table() { s.show_as(.Table, geo) }
+        }
+        .Enter => {
+            if s.data.typed != "" {
+                let n = std.text.parse_u64(s.data.typed) ?? 0
+                s.data.typed = ""
+                s.go(n.saturating_sub(1), geo)
+            } else if table && s.data.count > 0 { s.show_as(.Record, geo) }
+        }
+        .Backspace if s.data.typed != "" => s.data.typed = s.data.typed[0..s.data.typed.len() - 1].clone()
+        .Backspace | .Delete | .Tab => s.say_read_only()
+        .F { n } => if n == 8 { s.next_problem(geo) } else if n == 7 && !(s.base is .None) { s.show_as(.Text, geo); s.next_change(mods.shift, geo) }
+        _ if table => match key {
+            .Up => s.data.pick(if mods.cmd { 0 } else { row.saturating_sub(1) }, col, geo)
+            .Down => s.data.pick(if mods.cmd { last } else { row + 1 }, col, geo)
+            .PageUp => s.data.pick(row.saturating_sub(page), col, geo)
+            .PageDown | .Space => s.data.pick(row + page, col, geo)
+            .Left => s.data.pick(row, if mods.cmd { 0 } else { col.saturating_sub(1) }, geo)
+            .Right => s.data.pick(row, if mods.cmd { s.data.names.len() } else { col + 1 }, geo)
+            .Home => s.data.pick(row, 0, geo)
+            .End => s.data.pick(row, s.data.names.len(), geo)
+            _ => ()
+        }
+        .Left => s.go(if mods.cmd { 0 } else { row.saturating_sub(1) }, geo)
+        .Right => s.go(if mods.cmd { last } else { row + 1 }, geo)
+        _ => if s.data.page.len() > 0 {
+            let far = s.data.page[0].buf.lines().to_f64() * LINE_H.to_f64()
+            let screen = std.num.max(geo.h - LINE_H * 2.0, LINE_H).to_f64()
+            s.data.page[0].top += match key {
+                .Up => if mods.cmd { -far } else { -LINE_H.to_f64() * 2.0 }
+                .Down => if mods.cmd { far } else { LINE_H.to_f64() * 2.0 }
+                .PageUp => -screen
+                .PageDown => screen
+                .Space => if mods.shift { -screen } else { screen }
+                .Home => -far
+                .End => far
+                _ => 0.0
+            }
+            s.data.page[0].clamp(geo)
+        }
+    }
+}
+
+/// Handles what means something else in a table or a record. False when it's the usual.
+pub fn Editor.data_on(mut s: Editor, msg: Msg, mut cmds: ui.Cmds<Msg>) -> bool {
+    match msg {
+        .Show { view, geo } => { s.show_as(view, geo); cmds.focus(EDITOR()); return true }
+        .NextProblem(geo) => { s.next_problem(geo); cmds.focus(EDITOR()); return true }
+        .HideProblems => { s.data.hidden = true; cmds.focus(EDITOR()); return true }
+        _ if s.data.view == .Text => return false
+        .FixProblem(geo) => {
+            let (i, _) = s.problem_here()
+            s.show_as(.Text, geo)
+            s.caret_to_problem(i)
+            s.show_line(s.buf.line_of(s.sel.caret), 0, geo)
+            s.caret_to_problem(i)
+            s.reveal(geo)
+            cmds.focus(EDITOR())
+        }
+        .Pick { row, col, open, geo } => {
+            s.data.typed = ""
+            s.data.pick(row, col, geo)
+            if open { s.show_as(.Record, geo) }
+        }
+        .Step { back, geo } => { s.go(if back { s.data.row.saturating_sub(1) } else { s.data.row + 1 }, geo); cmds.focus(EDITOR()) }
+        .Wheel { dx, dy, geo } if s.data.view == .Table => {
+            s.data.top += dy.to_f64()
+            s.data.left += dx.to_f64()
+            s.data.clamp(geo)
+        }
+        .Key { key, mods, geo } => s.data_key(key, mods, geo)
+        .Type { text, .. } => {
+            let digits = text.len() > 0
+            for i in 0..text.len() { if text.byte(i) < '0' || text.byte(i) > '9' { digits = false } }
+            if digits && s.data.typed.len() < 12 { s.data.typed.push(text) } else if !digits { s.say_read_only() }
+        }
+        .Compose(_) => ()
+        .ToggleDiff(geo) | .NextChange { geo, .. } | .Revert { geo, .. } | .Resolve { geo, .. } => { s.show_as(.Text, geo); return false }
+        _ => return false
+    }
+    true
+}
+
+// One record as a page of text.
+
+struct Sheet { out: str = "", tones: Vec<syntax.Span> = [], soft: Vec<(u64, u64)> = [], tops: Vec<u64> = [], wide: u64, col: u64 = 0, fresh: bool = true }
+
+fn Sheet.put(mut g: Sheet, text: str, tone: syntax.Tone) {
+    let from = g.out.len()
+    g.out.push(text)
+    g.col += std.text.str_width(text)
+    g.tones.push(syntax.Span { start: from, end: g.out.len(), tone })
+}
+
+/// Starts a new line, unless the last thing written was a list's dash.
+fn Sheet.line(mut g: Sheet, indent: u64) {
+    if g.fresh { g.fresh = false; return }
+    g.out.push("\n")
+    g.col = 0
+    g.put(std.text.repeat(" ", indent), .Space)
+}
+
+/// A space after a name, but not after a dash.
+fn Sheet.gap(mut g: Sheet) { if g.fresh { g.fresh = false } else if g.col > 0 { g.put(" ", .Space) } }
+
+/// Writes text over as many lines as it needs. Breaks and indentation that aren't in the value
+/// are marked, so copying leaves them out.
+fn Sheet.wrap(mut g: Sheet, text: str, indent: u64, tone: syntax.Tone) {
+    let room = std.num.max(g.wide, indent + 20)
+    let from: u64 = 0
+    loop {
+        // One line of the value itself.
+        let stop = from
+        while stop < text.len() && text.byte(stop) != '\n' { stop += 1 }
+        loop {
+            let (i, col, gap) = (from, indent, from)
+            while i < stop {
+                let (next, w) = step(text, i, stop, col)
+                if col + w > room && i > from { break }
+                col += w
+                if text.byte(i) == ' ' { gap = next }
+                i = next
+            }
+            // Break after a space if there is one.
+            if i < stop && gap > from { i = gap }
+            g.put(text[from..i], tone)
+            from = i
+            if from >= stop { break }
+            let cut = g.out.len()
+            g.line(indent)
+            g.soft.push((cut, g.out.len()))
+        }
+        if stop >= text.len() { break }
+        from = stop + 1
+        g.line(indent)
+        g.soft.push((g.out.len() - indent, g.out.len()))
+    }
+}
+
+fn Sheet.text(mut g: Sheet, text: str, indent: u64) {
+    if text == "" { g.gap(); g.put("\"\"", .Comment); return }
+    if !text.contains("\n") && g.col + 1 + std.text.str_width(text) <= g.wide { g.gap(); g.put(text, .Plain); return }
+    if !g.fresh && g.col > 0 { g.line(indent); g.soft.push((g.out.len() - indent, g.out.len())) }
+    g.fresh = false
+    g.wrap(text, indent, .Plain)
+}
+
+/// A list of numbers and other short values, for one line. Nothing when it holds more than that.
+fn short_list(p: std.json.Pull) -> Option<(str, bool)> fails { std.json.Bad } {
+    let q = p
+    let (out, words) = ("[", false)
+    q.enter_array()?
+    while q.next_elem_kind()? is .Some(kind) {
+        if kind is .Array || kind is .Object { return .None }
+        let raw = std.text.from_utf8_lossy(q.read_raw()?)
+        if kind is .Str { words = true; if raw.contains("\\") || raw.len() > 60 { return .None } }
+        if out.len() > 1 { out.push(", ") }
+        out.push(raw)
+    }
+    out.push("]")
+    .Some((move out, words))
+}
+
+fn Sheet.value(mut g: Sheet, mut p: std.json.Pull, indent: u64, top: bool) fails { std.json.Bad } {
+    if g.out.len() > PAGE_BYTES { p.skip_value()?; return }
+    let kind = p.peek_kind()?
+    match kind {
+        .Str => { let text = p.read_str()?; g.text(text, indent) }
+        .Number | .Bool | .Null => {
+            g.gap()
+            g.put(std.text.from_utf8_lossy(p.read_raw()?), if kind is .Number { .Number } else if kind is .Bool { .Keyword } else { .Comment })
+        }
+        .Array => {
+            if short_list(p)? is .Some((list, words)) {
+                if g.col + 1 + list.len() <= g.wide { g.gap(); g.put(list, if words { .Plain } else { .Number }); p.skip_value()?; return }
+                if !words { if !g.fresh && g.col > 0 { g.line(indent) }; g.fresh = false; g.wrap(list, indent, .Number); p.skip_value()?; return }
+            }
+            p.enter_array()?
+            while p.next_elem_kind()? is .Some(_) {
+                if g.out.len() > PAGE_BYTES { p.skip_value()?; continue }
+                g.line(indent)
+                g.put("- ", .Punctuation)
+                g.fresh = true
+                g.value(mut p, indent + 2, false)?
+            }
+        }
+        .Object => {
+            p.enter_object()?
+            let some = false
+            while p.next_field_key()? is .Some(raw) {
+                some = true
+                if g.out.len() > PAGE_BYTES { p.skip_value()?; continue }
+                g.line(indent)
+                if top { g.tops.push(g.out.len()) }
+                let name = std.json.key_str(raw)?
+                g.put(if name == "" || name.contains("\n") { "\"${std.text.from_utf8_lossy(raw)}\"" } else { move name }, .Property)
+                g.put(":", .Punctuation)
+                g.value(mut p, indent + 2, false)?
+            }
+            if !some { g.gap(); g.put("{}", .Punctuation) }
+        }
+    }
+}
+
+/// Lays a record out as text that can be read, selected and copied.
+pub fn Data.make_page(mut d: Data, json: str, wide: u64) {
+    let g = Sheet { wide }
+    let p = std.json.Pull.new(json)
+    let read: Option<()> = try g.value(mut p, 0, true)
+    d.odd = read is .None || !p.at_end()
+    if d.odd {
+        g = Sheet { wide, fresh: false }
+        g.wrap(json[0..json.floor_char_boundary(std.num.min(json.len(), PAGE_BYTES))], 0, .Plain)
+    }
+    if g.out.len() > PAGE_BYTES { g.line(0); g.put("\u{2026} The rest is too long to show here.", .Comment) }
+    let page = Editor.open("", std.mem.take(mut g.out))
+    page.buf.tones = .Some(std.mem.take(mut g.tones))
+    page.soft = std.mem.take(mut g.soft)
+    page.locked = .Some("")
+    d.tops = std.mem.take(mut g.tops)
+    d.page = [move page]
+}
+
+pub fn Data.cell(d: Data, row: u64, col: u64) -> Option<view Cell> from { d } {
+    if row < d.from || row - d.from >= d.cells.len() || col < d.from_col { return .None }
+    d.cells[row - d.from].get_view(col - d.from_col)
+}
+
+/// How wide a record's page is, in characters.
+pub fn page_w(geo: Geo) -> u64 { std.num.clamp((geo.w / geo.cw).to_u64().saturating_sub(2), 20, PAGE_MOST) }

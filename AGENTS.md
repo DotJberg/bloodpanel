@@ -2,7 +2,7 @@
 
 A fast, lightweight, cross-platform text editor, built first for **reading** code and data, much of it written by AI agents. Written in [Blood](https://github.com/anomalyco/blood).
 
-Status: steps 1 to 3 work: it opens a file or a folder, in color, can edit, undo and save, and shows what changed since Git's `HEAD`. Update this file when a decision changes or a command starts working. Don't document commands that haven't been run.
+Status: steps 1 to 4 work: it opens a file or a folder, in color, can edit, undo and save, shows what changed since Git's `HEAD`, and shows data files as tables and records and points out their format errors. Update this file when a decision changes or a command starts working. Don't document commands that haven't been run.
 
 ## Commands
 
@@ -16,21 +16,35 @@ blood build bloodpanel.bench.main -o /tmp/bloodpanel-bench && /tmp/bloodpanel-be
 ```
 
 - No I/O: `buffer.blood` (text, undo, lines and columns), `changes.blood` (comparing two versions, which row shows what, and conflict markers), `editor.blood` (one open file and its keys), `app.blood` (the window: open files, file list, closing).
-- `view.blood` draws the text and diff and takes raw input. `list.blood` draws the file list.
+- `data.blood` (no I/O): finding rows in CSV, TSV, JSONL and JSON, moving around tables and records, and laying a record out as a page. `parquet.blood`: our own Parquet reader. `problems.blood`: format errors, and the strip that shows them.
+- `view.blood` draws the text and diff and takes raw input. `list.blood` draws the file list, and `table.blood` tables.
 - `disk.blood`: loading, saving, listing folders and the clipboard. `git.blood`: `HEAD`, changed files and the folder watcher. `main.blood`: startup and the window. `bench.blood`: timings.
 - Rows and lines differ while a diff shows, because removed lines take up rows. Convert with `row_of`, `place_of` and `Editor.line_at`.
 - Git status takes 0.1-0.2 s on 8,000 files, so `follow` runs it on its own thread, sends a `Fresh` and wakes the window.
 - The `git` package reads files up to 64 MB unless told otherwise. `head_text` raises that to 512 MB. `git.status` can't be told, and fails for the whole folder when a bigger tracked file has been touched, so `look` then falls back to `look_closely`.
 - After an edit, `compare_again` only compares the edited lines and the changes they touch. A new base compares everything.
 - Outside work is left in `App.todo` and `Editor.todo`, and `App.perform` carries it out straight after each message, so typing and pasting stay in order.
+- `Editor.data.view` is text, table or record. Only text can be edited. A record is a second, locked `Editor` in `Data.page`, so scrolling, selecting and copying are the same code. `Editor.soft` marks line breaks and indentation that copying leaves out.
+- CSV, TSV, JSON and JSONL are checked on opening, and again once typing has paused (`check_format`, on `Tick`). A file that's too broken for its table or records (`Data.blocked`) opens as text on the first problem. Once fixed, it goes back on saving or when the fix came from disk, never while someone is typing. A file someone chose to see as text stays text.
+- Uneven CSV rows and single bad JSONL lines keep the table or records, with the problems marked. JSON only reports its first error. JSON with comments, `tsconfig`, `jsconfig` and `.vscode` files aren't called broken. YAML, TOML and XML aren't checked yet.
+- Drawing does no I/O. `App.ready` runs after every message and fetches the rows and columns about to show, which is why `App` knows the window's size. Anything that calls `App.on` without `App.perform`, such as `bench.blood`, has to call it too.
+- The official `parquet` package can't return rows and refuses nested columns, so `parquet.blood` reads the format itself. It only reads the pages it needs. Files can be damaged, so check every number read from one: a crash would lose unsaved edits in other files. It can't read Brotli, LZ4 or encrypted files.
+- Tests that call `Editor.key` directly skip tables and records. Send a `Msg.Key` instead.
 - Timings from `bench.blood` on the owner's Apple silicon Mac, 1000 x 720 at 2x, three runs each. A 120 Hz frame allows 8.3 ms.
 
 | File | First frame | Scroll, median | Scroll, 99th percentile | Typing at the top, median | Typing, 99th percentile |
 |---|---|---|---|---|---|
-| Rust, 102,000 lines, 7 MB | 31-39 ms | 1.8-1.9 ms | 2.6-2.8 ms | 2.1 ms | 3.1-5.6 ms |
-| The same, with 34,000 changes showing | 44-50 ms | 3.1 ms | 4.1 ms | 3.8 ms | 4.8-5.0 ms |
-| JSONL, 20,000 lines, 86 MB | 66-77 ms | 2.2 ms | 3.1 ms | 6.1 ms | 7.7-10.5 ms |
-| The same, in Git with 2 changes showing | 131-141 ms | 2.6 ms | 3.5-3.6 ms | 6.6 ms | 9.1-10.3 ms |
+| Rust, 102,000 lines, 7 MB | 24-44 ms | 0.6 ms | 1.6-1.8 ms | 0.6 ms | 0.9-1.6 ms |
+| The same, with 34,000 changes showing | 37-47 ms | 0.9 ms | 2.4-2.6 ms | 1.0 ms | 2.8-3.2 ms |
+| JSONL, 20,000 lines, 86 MB | 58-64 ms | 0.9 ms | 1.0-1.1 ms | 2.7 ms | 5.4-6.0 ms |
+| The same, in Git with 2 changes showing | 108-116 ms | 0.8 ms | 1.4-2.0 ms | 2.6 ms | 5.6-5.9 ms |
+| CSV table, 700,000 rows, 83 MB | 79-85 ms | 0.7 ms | 1.4-1.9 ms | | |
+| Parquet table, 200,000 chats, 5 MB | 32-35 ms | 0.8 ms | 2.0-2.1 ms | | |
+| Parquet table, 300 columns, 15 MB | 32-34 ms | 0.8 ms | 1.1-2.1 ms | | |
+
+These were taken before files were checked for format errors. The check adds about 5 ms to opening the 86 MB JSONL file, measured while the Mac was busy. Retake the table when it's idle.
+
+Going to the next record of that JSONL file takes 0.7 ms (median) and 2.0-2.3 ms (99th percentile).
 
 These are times inside the process, drawn offscreen, so they leave out process launch and the display.
 

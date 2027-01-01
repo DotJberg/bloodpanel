@@ -39,6 +39,8 @@ pub struct Buffer {
     /// What this file uses for line breaks and for one level of indentation.
     pub eol: str
     pub indent: str
+    /// Colors worked out ahead of time, for pages that BloodPanel writes itself.
+    pub tones: Option<Vec<syntax.Span>> = .None
 }
 
 pub fn Buffer.new(move text: str, language: str) -> Buffer {

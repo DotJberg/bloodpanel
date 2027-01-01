@@ -38,6 +38,7 @@ fn turn(mut r: ui.app.Runner<ui.app.Main, Msg>, mut a: App) -> bool needs { ui.W
 
 fn run(move app: App) -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Clock, std.os.Libc, std.tasks.Tasks, Waker } {
     let a = move app
+    a.ready()
     let r = ui.app.Runner.open<ui.app.Main, Msg>()
     defer r.close()
     if !turn(mut r, mut a) || !r.is_open(ui.app.MAIN) { return 2 }
@@ -58,6 +59,9 @@ fn run(move app: App) -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Clock, st
                 let _ = r.send(mut a, ui.app.MAIN, .Fresh(news)) { mut a, move msg, mut cmds => a.on(move msg, mut cmds); a.perform(mut cmds, host) }
             }
             if r.window(ui.app.MAIN) is .Some(info) {
+                if a.w != info.w || a.h != info.h || a.cw != cw {
+                    let _ = r.send(mut a, ui.app.MAIN, .Size { w: info.w, h: info.h, cw }) { mut a, move msg, mut cmds => a.on(move msg, mut cmds); a.perform(mut cmds, host) }
+                }
                 let at = caret_rect(a, info.w, info.h, cw)
                 let edge = a.over_edge || a.sizing
                 let _ = r.with_window(ui.app.MAIN) { mut w =>
@@ -77,6 +81,7 @@ fn run(move app: App) -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Clock, st
 fn screenshot(move app: App, path: str) -> u8 needs { ui.WindowHost, std.sys.Fs } {
     if app.root != "" { let news = look(app.root); app.refresh(move news) }
     let (w, h) = if app.root != "" { (1280.0f32, 800.0f32) } else { (1000.0f32, 720.0f32) }
+    app.ready()
     let sh = ui.Window.open(w, h, "BloodPanel", .Dark, .Headless { scale: .Retina2x })
     defer sh.close()
     if !sh.is_open() { return 2 }

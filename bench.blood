@@ -1,5 +1,6 @@
 /// Times opening, jumping and scrolling in one file, with real GPU frames drawn offscreen. A file
 /// with changes since `HEAD` is timed with them showing, in one column when WIDTH is under 900.
+/// Tables are timed as tables. Records are timed going from one to the next, and then as text.
 ///
 ///     blood run bloodpanel.bench.main -- FILE [WIDTH]
 namespace bloodpanel.bench
@@ -17,32 +18,55 @@ pub fn main() -> u8 {
             .Err(why) => { std.sys.Stdio.eprintln(why); return 1 }
         }
         let opened = clock.elapsed_ns()
+        let cmds = ui.Cmds.new<bloodpanel.Msg>()
         let sh = ui.Window.open(width, 720.0, "bench", .Dark, .Headless { scale: .Retina2x })
         defer sh.close()
         if !sh.is_open() { return 2 }
         let scene = ui.Scene.open<bloodpanel.Msg>(256, width, 720.0)
+        s.on(.Size { w: width, h: 720.0, cw: 8.0 }, mut cmds)
+        s.ready()
         frame(mut scene, mut sh, s)
         let first = clock.elapsed_ns()
 
-        let cmds = ui.Cmds.new<bloodpanel.Msg>()
         if s.at < s.files.len() && s.files[s.at].hunks.len() > 0 {
             s.on(.ToggleDiff(bloodpanel.layout(s, width, 720.0, 8.0).geo), mut cmds)
             std.sys.Stdio.eprintln("showing ${s.files[s.at].hunks.len()} changes")
         }
         let geo = bloodpanel.layout(s, width, 720.0, 8.0).geo
+        if s.files[s.at].data.view == .Record {
+            let steps: Vec<u64> = []
+            for _ in 0..200 {
+                let t = std.time.Timer.start()
+                s.on(.Step { back: false, geo }, mut cmds)
+                s.ready()
+                scene.invalidate()
+                frame(mut scene, mut sh, s)
+                steps.push(t.elapsed_ns())
+            }
+            steps.sort()
+            std.sys.Stdio.eprintln("next record: median ${us(steps[100])} us, 99th percentile ${us(steps[198])} us")
+            s.on(.Show { view: .Text, geo }, mut cmds)
+            s.on(.Key { key: .Up, mods: ui.Mods { cmd: true }, geo }, mut cmds)
+        }
         let times: Vec<u64> = []
         for _ in 0..FRAMES {
             let t = std.time.Timer.start()
             s.on( .Wheel { dx: 0.0, dy: 37.0, geo }, mut cmds)
+            s.ready()
             scene.invalidate()
             frame(mut scene, mut sh, s)
             times.push(t.elapsed_ns())
         }
         let jump = std.time.Timer.start()
         s.on( .Key { key: .Down, mods: ui.Mods { cmd: true }, geo }, mut cmds)
+        s.ready()
         scene.invalidate()
         frame(mut scene, mut sh, s)
         let jumped = jump.elapsed_ns()
+        times.sort()
+        std.sys.Stdio.eprintln("read and index ${us(opened)} us, first frame at ${us(first)} us, jump to end ${us(jumped)} us")
+        std.sys.Stdio.eprintln("scroll frame: median ${us(times[FRAMES / 2])} us, 99th percentile ${us(times[FRAMES * 99 / 100])} us, worst ${us(times[FRAMES - 1])} us")
+        if s.files[s.at].data.view != .Text { return 0 }
         let typed: Vec<u64> = []
         s.on( .Key { key: .Up, mods: ui.Mods { cmd: true }, geo }, mut cmds)
         for i in 0..200 {
@@ -53,9 +77,6 @@ pub fn main() -> u8 {
             typed.push(t.elapsed_ns())
         }
         typed.sort()
-        times.sort()
-        std.sys.Stdio.eprintln("read and index ${us(opened)} us, first frame at ${us(first)} us, jump to end ${us(jumped)} us")
-        std.sys.Stdio.eprintln("scroll frame: median ${us(times[FRAMES / 2])} us, 99th percentile ${us(times[FRAMES * 99 / 100])} us, worst ${us(times[FRAMES - 1])} us")
         std.sys.Stdio.eprintln("typing at the top: median ${us(typed[100])} us, 99th percentile ${us(typed[198])} us")
         0
     }
