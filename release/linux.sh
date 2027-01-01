@@ -31,7 +31,8 @@ strip --strip-unneeded "$lib/libwgpu_native.so"
 # Blood doesn't accept $ORIGIN itself. It means the folder that the program is in.
 patchelf --set-rpath '$ORIGIN' "$lib/bloodpanel"
 chmod 755 "$lib/bloodpanel"; chmod 644 "$lib/libwgpu_native.so"
-ln -s ../lib/bloodpanel/bloodpanel "$root/usr/bin/bloodpanel"
+# `bp` is the command. The other name is from 0.1.0, and what the menu starts.
+for command in bp bloodpanel; do ln -s ../lib/bloodpanel/bloodpanel "$root/usr/bin/$command"; done
 # Where a system has no list of defaults, the first name in the alphabet gets the file. So Open With has
 # an entry of its own, which menus don't show and which comes after everyone else's.
 open=$share/applications/zz-bloodpanel-open-with.desktop
@@ -80,7 +81,7 @@ for file in libxkbcommon.so.0 libxcb-randr.so.0; do
     licences "$file=/usr/share/doc/${file%.so.0}0/copyright" >> "$share/doc/bloodpanel/copyright"
 done
 
-mkdir "$work/bloodpanel"; cp "$lib"/* "$work/bloodpanel/"
+mkdir "$work/bloodpanel"; cp "$lib"/* "$work/bloodpanel/"; ln -s bloodpanel "$work/bloodpanel/bp"
 cp assets/logo/icon-256.png "$work/bloodpanel/bloodpanel.png"; cp "$share/doc/bloodpanel/copyright" "$work/bloodpanel/LICENSE"
 tar -C "$work" --sort=name --owner=0 --group=0 --numeric-owner --mtime="@$SOURCE_DATE_EPOCH" -c bloodpanel | gzip -9n > "$out/$name.tar.gz"
 

@@ -35,7 +35,7 @@ pub struct Find {
 }
 
 /// A spot to open a file at, counting from 0, with the text that was searched for to get there.
-pub struct Goto { pub line: u64, pub col: u64 = 0, pub word: str = "", pub how: How = How {} }
+pub struct Goto { pub line: u64, pub col: u64 = 0, pub word: str = "", pub how: How = How {}, pub last: Option<u64> = .None }
 
 /// How to read a search.
 @derive(Copy, Eq)

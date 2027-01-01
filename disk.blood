@@ -289,7 +289,10 @@ pub fn App.show(mut a: App, path: str, diff: bool, to: Option<Goto> = .None) nee
     if to is .Some(spot) && spot.word != "" { a.files[a.at].find.open = true }
     // The one from before was for what this took the place of.
     let geo = layout(a, a.w, a.h, a.cw).geo
-    if to is .Some(spot) { a.files[a.at].goto(spot, geo) }
+    if to is .Some(spot) {
+        a.files[a.at].goto(spot, geo)
+        if spot.last is .Some(last) { a.files[a.at].light_up(spot.line, last) }
+    }
     if diff { a.files[a.at].show_as(.Text, geo) }
     if diff && a.files[a.at].stops() > 0 { a.files[a.at].show_stop(0, geo) }
     a.find_in_list()
@@ -346,10 +349,7 @@ fn App.take(mut a: App, path: str) needs { std.sys.Fs } {
         if a.open_folder(path) is .Err(why) { a.say("$why."); return }
         a.remember("$full/")
     } else if st is .Some(f) && f.kind is .File {
-        // It may be open under another name already, and two copies could each have their own edits.
-        let name = full.clone()
-        for file in a.files { let real: str = full_path(file.path) ?? continue; if real == full { name = file.path.clone() } }
-        a.show(name, false)
+        a.show(a.name_for(path), false)
         a.remember(full)
     } else {
         a.say("There's nothing at ${native(path)} any more.")
@@ -628,6 +628,7 @@ pub fn App.perform(mut a: App, mut cmds: ui.Cmds<Msg>, host: u64) needs { ui.Win
         .Some(.Follow { path, part, to }) => a.show_link(path, part, to)
         .Some(.NextFile(back)) => a.next_file(back)
         .Some(.Take(path)) => a.take(path)
+        .Some(.Called(call)) => a.show_places(call.places)
         .Some(.List) => a.items = list_folder(a.root, 0, a.unfolded)
         .Some(.Swap) => a.swap_ticked()
         .Some(.SaveAll(closing)) => if a.save_all(closing) { a.close_next(mut cmds) }
@@ -657,7 +658,7 @@ fn Editor.perform(mut s: Editor, host: u64) needs { ui.WindowHost, std.sys.Fs, s
         .CheckDisk => { s.check_disk(); s.check_head() }
         .Reload => s.reload()
         .KeepMine => { s.stamp = stamp_of(s.path); s.buf.mark_unsaved() }
-        .Open { .. } | .Follow { .. } | .NextFile(_) | .Take(_) | .List | .Swap | .SaveAll(_) | .SaveMore | .SaveSettings | .LookAround => ()
+        .Open { .. } | .Follow { .. } | .NextFile(_) | .Take(_) | .Called(_) | .List | .Swap | .SaveAll(_) | .SaveMore | .SaveSettings | .LookAround => ()
     }
     s.compare()
 }

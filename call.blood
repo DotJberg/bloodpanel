@@ -1,0 +1,265 @@
+/// What the command line asks for, and handing that to a window that already has the folder open, so
+/// that a person or an agent can point at code without ending up with a window for each question.
+namespace bloodpanel
+
+const HELP: str = "bp opens files and folders in BloodPanel, a text editor for reading code and data.
+
+usage: bp [FOLDER] [FILE[:LINE[:COLUMN]] | FILE:FIRST-LAST]...
+
+  bp .                                 open a folder
+  bp . src/main.rs:40-62               go to lines in it, and light them up
+  bp . main.tf variables.tf:12         open several files, each in a tab
+
+A window that already has the folder open is used again.
+
+  --wait                 stay until the window closes, for programs such as Git
+  --screenshot OUT.png   draw one frame to a file, without a window
+  --skill                print instructions for AI agents, as a SKILL.md
+  --help                 print this
+"
+
+/// A whole skill file, so `bp --skill > SKILL.md` is all it takes to install it.
+const SKILL: str = "---
+name: bp
+description: Open files and point at lines in BloodPanel, the text editor on the user's screen. Use it when the user asks to see, show or open code or files, or where something happens, such as \"show me where we check the password\" or \"open the infra files\".
+---
+
+# Show code in BloodPanel
+
+`bp` opens files in the user's editor and lights up the lines you name.
+
+```sh
+bp . src/login.ts:40-62              # one place
+bp . infra/main.tf infra/vpc.tf:12   # several files, each in a tab, with the first one in front
+bp .                                 # only the project
+```
+
+- Find the exact place first, then open it. Lines count from 1. Name the few lines that answer the question, not the whole file.
+- Run it in the project's folder, and give that folder first (`.`). Then the window that has the project open is used again, or a new one opens.
+- Open only the files that answer the question, with the most important one first.
+- It returns straight away. When it fails, it prints why and the exit code isn't 0.
+- The user sees the code but not your reasons, so still say in your answer what you opened and why.
+- It can't edit anything. Edit files the way you always do, and BloodPanel shows the changes.
+"
+
+/// More files than this at once is a mistake, such as `bp *` in the wrong folder.
+const MOST_PLACES: u64 = 50
+
+/// What the command line asks for.
+struct Wanted { paths: Vec<str> = [], shot: str = "", wait: bool = false, say: str = "" }
+
+/// A file to show, and where in it.
+pub struct Target { pub path: str, pub to: Option<Goto> = .None }
+
+/// What another BloodPanel was asked to show in this window. `front` when someone typed it in a
+/// terminal, and goes on with the keyboard here.
+pub struct Call { pub places: Vec<Target> = [], pub front: bool = false }
+
+fn wanted(args: [str]) -> Option<Wanted> {
+    let w = Wanted {}
+    let i: u64 = 0
+    while i < args.len {
+        let flag = args[i] == "--goto" || args[i] == "--screenshot"
+        if flag && (i + 1 == args.len || args[i + 1] == "") { return .None }
+        if args[i] == "--wait" { w.wait = true }
+        else if args[i] == "--help" || args[i] == "-h" { w.say = HELP }
+        else if args[i] == "--skill" { w.say = SKILL }
+        else if args[i] == "--screenshot" { w.shot = args[i + 1].clone() }
+        // From 0.1.0, when only this could name a line.
+        else if args[i] == "--goto" { w.paths.push(slashed(args[i + 1])) }
+        else if args[i] != "" && !args[i].starts_with("--") { w.paths.push(slashed(args[i])) }
+        else { return .None }
+        i += if flag { 2 } else { 1 }
+    }
+    .Some(move w)
+}
+
+/// Takes the lines off the end of `path:12`, `path:12:5` or `path:12-20`.
+fn split_lines(text: str) -> (str, Option<Goto>) {
+    let (path, spot) = split_spot(text)
+    if spot is .Some((line, col)) {
+        let line = line.saturating_sub(1)
+        return (move path, .Some(Goto { line, col: col.saturating_sub(1), last: .Some(line) }))
+    }
+    let dash = digits_from(text, text.len())
+    if dash == 0 || text.byte(dash - 1) != '-' { return (text.clone(), .None) }
+    let colon = digits_from(text, dash - 1)
+    if colon < 2 || text.byte(colon - 1) != ':' { return (text.clone(), .None) }
+    let (one, two): (Option<u64>, Option<u64>) = (try std.text.parse_u64(text[colon..dash - 1]), try std.text.parse_u64(text[dash..text.len()]))
+    let (.Some(a), .Some(b)) = (one, two) else { return (text.clone(), .None) }
+    (text[0..colon - 1].clone(), .Some(Goto { line: std.num.min(a, b).saturating_sub(1), last: .Some(std.num.max(a, b).saturating_sub(1)) }))
+}
+
+/// Where the digits that end at `end` start.
+fn digits_from(text: str, end: u64) -> u64 {
+    let at = end
+    while at > 0 && text.byte(at - 1) >= '0' && text.byte(at - 1) <= '9' { at -= 1 }
+    at
+}
+
+/// The folder that's asked for, or nothing, and the places in files.
+fn places_in(paths: [str]) -> Result<(str, Vec<Target>), str> needs { std.sys.Fs } {
+    let root = ""
+    let out: Vec<Target> = []
+    for text in paths {
+        let st = stat_real(text)
+        if st is .Some(f) && f.kind is .Dir {
+            if root != "" { return .Err("can only open one folder at a time, not both ${native(root)} and ${native(text)}") }
+            root = text.clone()
+            continue
+        }
+        // A file can have a name that ends in a colon and a number.
+        let (path, to) = if st is .Some(_) { (text.clone(), Option.None<Goto>) } else { split_lines(text) }
+        // A new file is fine, but there's no line in it to go to.
+        if to is .Some(_) && stat_real(path) is .None { return .Err("there's no file at ${native(path)}") }
+        out.push(Target { path: move path, to: move to })
+    }
+    if out.len() > MOST_PLACES { return .Err("can only open $MOST_PLACES files at a time, and these are ${out.len()}") }
+    .Ok((move root, move out))
+}
+
+/// A window of its own for what's asked.
+fn open_wanted(root: str, places: [Target]) -> Result<App, str> needs { std.sys.Fs } {
+    if root == "" && places.len == 0 { return .Ok(App { w: 1280.0, h: 800.0, at: NO_FILE }) }
+    let a = open_any(if root == "" { places[0].path } else { root })?
+    a.show_places(places)
+    .Ok(move a)
+}
+
+/// Shows every place in a tab that stays, with the first one in front.
+fn App.show_places(mut a: App, places: [Target]) needs { std.sys.Fs } {
+    for i in 0..places.len {
+        a.show(a.name_for(places[i].path), false, places[i].to.clone())
+        a.preview = ""
+    }
+    if places.len > 1 { a.show(a.name_for(places[0].path), false, places[0].to.clone()) }
+}
+
+/// The name a file already has here, or else its full path. It may be open under another name, and two
+/// copies could each have their own edits.
+fn App.name_for(a: App, path: str) -> str needs { std.sys.Fs } {
+    let full: str = full_path(path) ?? path.clone()
+    for file in a.files { let real: str = full_path(file.path) ?? continue; if real == full { return file.path.clone() } }
+    full
+}
+
+// Each window holds a lock on a file that's named after its folder. Someone who can't get that lock
+// knows there's a window, and leaves a note beside it. The system lets go of a lock when a program ends,
+// whatever way it ends, so there's never a window that only seems to be open. Whoever removes the note
+// is the one who acts on it: the window, or the one who wrote it, when the window takes too long.
+// The empty files stay, because removing one while someone is about to lock it gives two windows one folder.
+
+/// How long a window gets to take a note, in hundredths of a second.
+const PATIENCE: u64 = 200
+/// A note this old is from a program that was stopped while it waited.
+const STALE_NS: i64 = 10_000_000_000
+
+/// Where the locks and the notes are. Empty when there's no place for them.
+fn calls_dir(settings: str) -> str { let dir: str = std.path.parent(settings) ?? return ""; if dir == "" { "" } else { "$dir/windows" } }
+
+/// A file name for a folder (FNV-1a), which has to be the same in every version.
+fn lock_name(root: str) -> str {
+    let hash: u64 = 0xcbf29ce484222325
+    for i in 0..root.len() { hash = (hash ^ root.byte(i).to_u64()).wrapping_mul(0x100000001b3) }
+    "$hash"
+}
+
+fn written(call: Call) -> str {
+    let out = if call.front { "front\n" } else { "\n" }
+    for p in call.places {
+        let to = p.to ?? Goto { line: 0 }
+        out.push("${if p.to is .None { "" } else { "${to.line} ${to.col} ${to.last ?? to.line}" }}\t${p.path}\n")
+    }
+    out
+}
+
+fn read_call(text: str) -> Call {
+    let lines = text.split("\n")
+    let call = Call { front: lines[0] == "front" }
+    for i in 1..lines.len() {
+        let tab: u64 = lines[i].find("\t") ?? continue
+        let n: Vec<u64> = []
+        let numbers = lines[i][0..tab].clone()
+        for part in numbers.split(" ") { let one: Option<u64> = try std.text.parse_u64(part); if one is .Some(v) { n.push(v) } }
+        let path = lines[i][tab + 1..lines[i].len()].clone()
+        if is_full(path) && call.places.len() < MOST_PLACES { call.places.push(Target { path: move path, to: if n.len() == 3 { .Some(Goto { line: n[0], col: n[1], last: .Some(n[2]) }) } else { .None } }) }
+    }
+    call
+}
+
+/// Whether a window has this folder open.
+fn is_open(dir: str, root: str) -> bool needs { std.sys.Fs } {
+    let opened: Option<std.os.Fd> = try std.sys.Fs.open("$dir/${lock_name(root)}", .Read)
+    let .Some(fd) = move opened else { return false }
+    // Shared, so that two who ask at once don't take each other for a window.
+    let busy = try { std.sys.Fs.lock(fd, .SharedNonBlocking)?; false } catch { std.sys.IoError { kind, .. } => kind is .WouldBlock }
+    let _ = (try std.sys.Fs.close(move fd)) is .Ok(_)
+    busy
+}
+
+/// Hands what's asked to the window that has the folder open, or for files alone, the nearest folder
+/// around the first one. False when there's none, so it needs a window of its own.
+fn hand_over(dir: str, root: str, places: [Target], front: bool) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Process } {
+    if dir == "" || (root == "" && places.len == 0) { return false }
+    let call = Call { front }
+    for p in places {
+        let path: str = full_path(p.path) ?? return false
+        if path.contains("\n") { return false }
+        call.places.push(Target { path: move path, to: p.to.clone() })
+    }
+    let at = if root != "" { full_path(root) ?? return false } else { std.path.parent(call.places[0].path) ?? return false }
+    while !is_open(dir, at) {
+        let up = std.path.parent(at) ?? return false
+        if root != "" || up == at || up == "" { return false }
+        at = move up
+    }
+    let note = "$dir/${lock_name(at)}.${std.sys.Process.pid()}"
+    if !((try std.sys.Fs.write_atomic(note, written(call))) is .Ok(_)) { return false }
+    for _ in 0..PATIENCE {
+        std.sys.Clock.sleep(std.time.millis(10))
+        if stat_real(note) is .None { return true }
+    }
+    // When it's gone after all, the window took it just now.
+    !((try std.sys.Fs.remove(note)) is .Ok(_))
+}
+
+/// Takes the notes for a folder.
+fn take_calls(dir: str, root: str) -> Vec<Call> needs { std.sys.Fs, std.sys.Clock } {
+    let out: Vec<Call> = []
+    let found: Option<Vec<std.sys.DirEntry>> = try std.sys.Fs.list(dir)
+    for e in found ?? [] {
+        // `write_atomic` gives a file a longer name until it's whole.
+        let pid: Option<u64> = if e.name.starts_with("${lock_name(root)}.") { try std.text.parse_u64(e.name[lock_name(root).len() + 1..e.name.len()]) } else { .None }
+        if pid is .None { continue }
+        let note = "$dir/${e.name}"
+        let st = stat_real(note)
+        let read: Option<Vec<u8>> = try std.sys.Fs.read(note)
+        if !((try std.sys.Fs.remove(note)) is .Ok(_)) { continue }
+        if st is .Some(f) && read is .Some(bytes) && std.sys.Clock.wall().ns - f.modified.ns < STALE_NS { out.push(read_call(std.text.from_utf8_lossy(bytes))) }
+    }
+    out
+}
+
+/// Runs on its own thread for as long as the window is open, and passes on what it's asked to show. A
+/// second window with the same folder waits here until the first one closes.
+fn hear_calls(dir: str, root: str, host: u64, out: std.sync.Sink<Call>) needs { std.sys.Fs, std.sys.Clock, std.os.Libc, Waker } {
+    if dir == "" || !((try std.sys.Fs.make_dir_all(dir)) is .Ok(_)) { return }
+    let opened: Option<std.os.Fd> = try std.sys.Fs.open("$dir/${lock_name(root)}", .ReadWriteCreate)
+    let .Some(fd) = move opened else { return }
+    let locked: Option<()> = try std.sys.Fs.lock(fd, .Exclusive)
+    let watching: Option<watch.Watch> = if locked is .Some(_) { try watch.Watch.open(watch.Config { coalesce_ms: 0, ..watch.Config.new() }) } else { .None }
+    if move watching is .Some(w) {
+        let _ = w.attach(dir)
+        let open = true
+        while open {
+            for call in take_calls(dir, root) { open = out.send(call.clone()) is .Ok(_); let _ = Waker.post_event(host, EV_WAKE, 0, 0, 0) }
+            let events: Vec<watch.Event> = []
+            let lost: Vec<watch.Overflow> = []
+            let got: Option<u64> = try w.next_batch(mut events, 60_000)
+            let _ = w.take_overflow(mut lost)
+            if got is .None { std.sys.Clock.sleep(std.time.seconds(1)) }
+        }
+        w.close()
+    }
+    let _ = (try std.sys.Fs.close(move fd)) is .Ok(_)
+}

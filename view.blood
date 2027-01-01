@@ -729,6 +729,7 @@ fn draw_code(s: Editor, mut v: ui.View<Msg>, hue: Hues, geo: Geo, first: u64, en
         } else if s.diffing && s.base is .Some(old) && hunk_at(s.hunks, line) is .Some(i) {
             draw_tint(s, old, s.hunks[i], line - s.hunks[i].new, false, mut v, hue, y, left, geo)
         }
+        if s.glow_at(line) is .Some(k) { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, y, geo.w, geo.line()), fill: rgb(mix(hue.page, hue.hit, k)) }) }
         // In one column, lines both versions share are part of an old selection too.
         if s.on_old && !geo.wide && s.base is .Some(old) && hunk_at(s.hunks, line) is .None && old_line(s.hunks, .Line(line)) is .Some(was) && was < old.lines() {
             draw_selection(old, s.old_sel, was, mut v, hue, y, left, geo)

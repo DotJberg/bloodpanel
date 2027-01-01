@@ -18,11 +18,12 @@ Tests and `bench.blood` do the same without a window.
 - **Git and the folder** (`follow` in `git.blood`): looks at Git status again when something changes, because that takes too long for a frame.
 - **Searching** (`seek.blood`): answers in parts, and drops a question as soon as there's a newer one.
 - **Pictures** (`picture.blood`): a second BloodPanel process reads each one (`--picture`), because a broken picture that crashed this one would lose unsaved edits.
+- **Requests from the command line** (`hear_calls` in `call.blood`): `bp` leaves a note for the window that has the folder open, and ends once the window has taken it. A lock on a file says which folders are open.
 - **Dialogs on Linux** (`ask_for` in `system.blood`): `zenity` or `kdialog`, which would otherwise freeze the window.
 
 Each sends what it found through a channel and wakes the window, and the main loop turns that into a `Msg`.
 
-Every window is a process of its own, so `App.root` is only ever set once. Started from a terminal, BloodPanel starts a copy of itself and gives the terminal back, because Ctrl+C would lose unsaved edits. `--wait` keeps it there, for programs such as Git.
+Every window is a process of its own, so `App.root` is only ever set once. A folder that is already open gets no second window from the command line, unless that has `--wait`. Started from a terminal, BloodPanel starts a copy of itself and gives the terminal back, because Ctrl+C would lose unsaved edits. `--wait` keeps it there, for programs such as Git.
 
 ## One file, several views
 

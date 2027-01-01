@@ -43,6 +43,8 @@ pub enum Todo {
     KeepMine
     /// Copy the picked cell of a table.
     CopyCell
+    /// Show what the command line of another BloodPanel asked for.
+    Called(Call)
 }
 
 pub struct Editor {
@@ -92,6 +94,34 @@ pub struct Editor {
     pub find: Find = Find {}
     /// Parts of the text that copying leaves out.
     pub soft: Vec<(u64, u64)> = []
+    /// The lines that someone was pointed at.
+    pub glow: Option<Glow> = .None
+}
+
+/// Lines that are lit up, from `first` to `last`, until someone clicks or types, or the text changes.
+@derive(Copy)
+pub struct Glow { pub first: u64, pub last: u64, pub rev: u64, pub beat: u32 = 0 }
+
+/// How many beats of 33 ms it goes up and down for. Twice in 1.6 seconds is slow enough for everyone:
+/// what flashes more than three times a second can cause seizures.
+const GLOW_BEATS: u32 = 48
+const GLOW_REST: f32 = 0.5
+
+/// How strong it is, from 0 to 1: up and down twice, and then faint for as long as it stays.
+pub fn Glow.strength(g: Glow) -> f32 {
+    let wave = 0.5 - 0.5 * std.f32.cos(g.beat.to_f32() / GLOW_BEATS.to_f32() * 4.0 * 3.1415927)
+    GLOW_REST + (1.0 - GLOW_REST) * wave
+}
+
+fn Editor.light_up(mut s: Editor, first: u64, last: u64) {
+    if s.data.view != .Text { return }
+    let most = s.buf.lines() - 1
+    s.glow = .Some(Glow { first: std.num.min(first, most), last: std.num.min(last, most), rev: s.buf.rev() })
+}
+
+/// How strongly a line is lit up, if it is.
+pub fn Editor.glow_at(s: Editor, line: u64) -> Option<f32> {
+    if s.glow is .Some(g) && line >= g.first && line <= g.last && g.rev == s.buf.rev() { .Some(g.strength()) } else { .None }
 }
 
 @derive(Copy, Eq)
@@ -235,6 +265,9 @@ pub enum Msg {
     SearchPick { row: u64, geo: Geo }
     SearchWheel { dy: f32, h: f32 }
     Answer(Answer)
+    /// Another BloodPanel was asked to show something in this window.
+    Called(Call)
+    GlowBeat
 }
 
 pub fn Editor.open(path: str, move text: str) -> Editor {
@@ -716,7 +749,9 @@ pub fn Editor.on(mut s: Editor, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         s.data.page[0].on(move msg, mut cmds)
         return
     }
+    if msg is .Press { .. } || msg is .Key { .. } || msg is .Type { .. } { s.glow = .None }
     match msg {
+        .GlowBeat => if s.glow is .Some(g) { s.glow = .Some(Glow { beat: g.beat + 1, ..g }) }
         .Focus => cmds.focus(EDITOR())
         .Wheel { dx, dy, geo } => {
             s.top += dy.to_f64()

@@ -72,6 +72,16 @@ pub fn App.hues(a: App) -> Hues {
 
 pub fn rgb(hex: u32) -> ui.Color { ui.Color.from_rgb(hex, 1.0) }
 
+/// A color between two others, from 0 for the first to 1 for the second.
+fn mix(a: u32, b: u32, k: f32) -> u32 {
+    let out: u32 = 0
+    for shift in [16u32, 8u32, 0u32] {
+        let (x, y) = ((a >> shift & 255).to_f32(), (b >> shift & 255).to_f32())
+        out |= std.f32.round(x + (y - x) * k).to_u32() << shift
+    }
+    out
+}
+
 fn ink(hue: Hues, tone: syntax.Tone) -> ui.Color {
     rgb(match tone {
         .Keyword => hue.keyword

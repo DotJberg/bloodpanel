@@ -20,6 +20,7 @@ test "text can be read on everything it's drawn on, in both themes" {
     for hue in [DARK, LIGHT] {
         let code: Vec<u32> = [hue.text, hue.soft, hue.quiet, hue.keyword, hue.string, hue.constant, hue.kind, hue.function, hue.property]
         let behind: Vec<u32> = [hue.page, hue.add_soft, hue.add_strong, hue.cut_soft, hue.cut_strong, hue.select, hue.hit, hue.mark, hue.mark_here, hue.base, hue.incoming, hue.cell, hue.cell_row]
+        for k in [0.5f32, 0.75f32] { behind.push(mix(hue.page, hue.hit, k)) }
         let names: Vec<u32> = [hue.text, hue.name, hue.soft, hue.added, hue.changed, hue.removed, hue.warn, hue.bad]
         let around: Vec<u32> = [hue.side, hue.bar, hue.hover, hue.here, hue.picked]
         let pairs: Vec<(u32, u32)> = [(hue.number, hue.page), (hue.add_text, hue.add_strong)]

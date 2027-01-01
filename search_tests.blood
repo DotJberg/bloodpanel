@@ -83,35 +83,6 @@ test "a line and a column come off the end of a path" {
     assert name_query("b.rs:12:") == ("b.rs", .Some((12, 1)))
 }
 
-test "the command line can name a file, a spot and a folder" {
-    let assert .Some(w) = wanted(["dir", "--goto", "a:3"])
-    assert (w.path, w.goto) == ("dir", "a:3")
-    assert wanted(["--goto", "a"]) is .Some(_)
-    let assert .Some(w) = wanted(["--wait", "a"])
-    assert w.wait && w.path == "a"
-    let all: Vec<Vec<str>> = [["--goto"], ["a", "b"], ["--what"]]
-    for bad in all { assert wanted(bad) is .None }
-}
-
-test "a goto opens the file there, and lines past the end go to the last one" {
-    provide { std.sys.Host, std.os.Libc, Win } {
-        with_named(if WIN { "x7" } else { "x:7" }, "one\ntwo h\u{E9}llo\nthree\n") { path =>
-            let assert .Ok(a) = open_wanted(Wanted { goto: "$path:2:7" })
-            assert a.files[0].sel.caret == 11
-            let assert .Ok(b) = open_wanted(Wanted { goto: path.clone() })
-            assert b.files[0].sel.caret == 0
-            let assert .Ok(c) = open_wanted(Wanted { goto: "$path:999999999999:1" })
-            assert c.files[0].sel.caret == 21
-        }?
-        with_named("x.csv", "a,b\n1,2\n3,4\n") { path =>
-            let assert .Ok(a) = open_wanted(Wanted { goto: "$path:3" })
-            assert a.files[0].data.view == .Table && a.files[0].data.row == 1
-            let assert .Ok(b) = open_wanted(Wanted { goto: "$path:1" })
-            assert b.files[0].data.view == .Text
-        }?
-    }
-}
-
 test "searching a folder finds lines, minds .gitignore and uses unsaved edits" {
     provide { std.sys.Host, std.os.Libc, Win, std.tasks.PoolTasks } {
         let temp = std.r#test.TempDir.with_prefix("bloodpanel")?

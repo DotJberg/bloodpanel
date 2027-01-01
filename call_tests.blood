@@ -1,0 +1,158 @@
+/// The command line, and handing what it asks for to a window that's already open.
+namespace bloodpanel
+
+fn opened(paths: [str]) -> Result<App, str> needs { std.sys.Fs } {
+    let (root, places) = places_in(paths)?
+    open_wanted(root, places)
+}
+
+/// The lines that are lit up in the file on screen, as people count them.
+fn lit(a: App) -> str {
+    let out = ""
+    for line in 0..a.files[a.at].buf.lines() { if a.files[a.at].glow_at(line) is .Some(_) { out.push("${line + 1} ") } }
+    out
+}
+
+test "the command line can name a folder, files and lines" {
+    let assert .Some(w) = wanted(["dir", "a:3", "b"])
+    assert w.paths == ["dir", "a:3", "b"]
+    let assert .Some(w) = wanted(["dir", "--goto", "a:3", "--goto", "b"])
+    assert w.paths == ["dir", "a:3", "b"]
+    let assert .Some(w) = wanted(["--wait", "a"])
+    assert w.wait && w.paths == ["a"]
+    let all: Vec<Vec<str>> = [["--goto"], ["--what"], [""], ["--screenshot"]]
+    for bad in all { assert wanted(bad) is .None }
+    let assert .Some(w) = wanted(["--help"])
+    assert w.say.contains("bp --skill") || w.say.contains("--skill")
+    let assert .Some(w) = wanted(["--skill"])
+    // What a skill file has to start with.
+    assert w.say.starts_with("---\nname: bp\ndescription: ") && w.say.contains("\n---\n\n#")
+}
+
+test "lines come off the end of a path" {
+    for (text, path, want) in [("a.rs:40-62", "a.rs", (39u64, 0u64, 61u64)), ("a.rs:62-40", "a.rs", (39, 0, 61)), ("a.rs:7", "a.rs", (6, 0, 6)), ("a.rs:7:5", "a.rs", (6, 4, 6)), ("x:7:2-3", "x:7", (1, 0, 2)), ("a.rs:0-0", "a.rs", (0, 0, 0))] {
+        let (found, to) = split_lines(text)
+        let assert .Some(to) = to
+        assert found == path && (to.line, to.col, to.last ?? 99) == want
+    }
+    for text in ["a.rs", "a-5", "a:b-5", "a:5-", ":4-5", "-5", "", "a:5:6-"] { let (path, to) = split_lines(text); assert path == text && to is .None }
+}
+
+test "a goto opens the file there, and lines past the end go to the last one" {
+    provide { std.sys.Host, std.os.Libc, Win } {
+        with_named(if WIN { "x7" } else { "x:7" }, "one\ntwo h\u{E9}llo\nthree\n") { path =>
+            let assert .Ok(a) = opened(["$path:2:7"])
+            assert a.files[0].sel.caret == 11 && lit(a) == "2 "
+            let assert .Ok(b) = opened([path.clone()])
+            assert b.files[0].sel.caret == 0 && lit(b) == ""
+            let assert .Ok(c) = opened(["$path:999999999999:1"])
+            assert c.files[0].sel.caret == 21 && lit(c) == "4 "
+            let assert .Ok(d) = opened(["$path:2-999"])
+            assert d.files[0].sel.caret == 4 && lit(d) == "2 3 4 "
+        }?
+        with_named("x.csv", "a,b\n1,2\n3,4\n") { path =>
+            let assert .Ok(a) = opened(["$path:3"])
+            assert a.files[0].data.view == .Table && a.files[0].data.row == 1
+            let assert .Ok(b) = opened(["$path:1"])
+            assert b.files[0].data.view == .Text
+        }?
+    }
+}
+
+test "several files each get a tab, with the first in front, and mistakes are said" {
+    provide { std.sys.Host, std.os.Libc, Win, ui.WindowHost } {
+        let temp = std.r#test.TempDir.with_prefix("bloodpanel")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let dir = slashed(std.sys.Fs.resolve(temp.path())?)
+        std.sys.Fs.make_dir_all("$dir/sub")?
+        for name in ["a", "b", "c"] { std.sys.Fs.write_atomic("$dir/$name", "1\n2\n3\n4")? }
+        let assert .Ok(a) = opened([dir.clone(), "$dir/b:2-3", "$dir/a", "$dir/c:4"])
+        assert a.root == dir && strip(a) == "[b] a c" && lit(a) == "2 3 "
+
+        // The light goes out with a click or a key, and isn't left on other lines after an edit.
+        act(mut a, .GlowBeat)
+        assert lit(a) == "2 3 "
+        act(mut a, .Key { key: .Down, mods: ui.Mods {}, geo: GEO })
+        assert lit(a) == ""
+        act(mut a, .Called(Call { places: [Target { path: "$dir/c", to: .Some(Goto { line: 0, last: .Some(1) }) }] }))
+        assert strip(a) == "b a [c]" && lit(a) == "1 2 "
+        a.files[a.at].put("x", .Typing)
+        assert lit(a) == ""
+
+        // Edits stay when a file is asked for again.
+        act(mut a, .Called(Call { places: [Target { path: "$dir/a" }] }))
+        act(mut a, .Called(Call { places: [Target { path: "$dir/c" }] }))
+        assert strip(a) == "b a [c*]"
+
+        assert opened([dir.clone(), "$dir/sub"]) is .Err(_)
+        assert opened(["$dir/none:4"]) is .Err(_)
+        let assert .Ok(_) = opened(["$dir/none"])
+        let many: Vec<str> = Vec.filled(MOST_PLACES + 1, "$dir/a")
+        assert opened(many) is .Err(_)
+    }
+}
+
+test "a key keeps others from changing the file for a moment" {
+    let a = App.of(Editor.open("a", "1"))
+    let cmds = ui.Cmds.new<Msg>()
+    a.on(.Type { text: "x", geo: GEO }, mut cmds)
+    assert a.typing > 0
+    for _ in 0..2 { a.on(.Tick, mut cmds) }
+    assert a.typing == 0
+}
+
+test "a note says the same after writing and reading it, and nonsense is left out" {
+    let root = if WIN { "C:" } else { "" }
+    let call = Call { front: true, places: [Target { path: "$root/a b:1\t2", to: .Some(Goto { line: 3, col: 4, last: .Some(9) }) }, Target { path: "$root/c" }] }
+    let back = read_call(written(call))
+    assert written(back) == written(call) && back.places.len() == 2
+    for bad in ["", "front", "\n\trelative", "\nno tab", "\n\t", "\n\t../x"] { assert read_call(bad).places.is_empty() }
+    let odd = read_call("\n1 x 3\t$root/a\n99999999999999999999999 1 1\t$root/b\n")
+    assert odd.places.len() == 2 && odd.places[0].to is .None && odd.places[1].to is .None
+}
+
+test "what's asked goes to the window with the folder open, and nowhere else" {
+    provide { std.sys.Host, std.os.Libc, Win, std.tasks.PoolTasks, Waker } {
+        let temp = std.r#test.TempDir.with_prefix("bloodpanel")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let dir = slashed(std.sys.Fs.resolve(temp.path())?)
+        let calls = "$dir/calls"
+        std.sys.Fs.make_dir_all("$dir/work/sub")?
+        std.sys.Fs.write_atomic("$dir/work/sub/a", "1\n2")?
+        let root = full_path("$dir/work") ?? ""
+        let assert .Ok((_, places)) = places_in(["$dir/work/sub/a:2"])
+
+        // Nobody has it open.
+        assert !is_open(calls, root) && !hand_over(calls, root, places, false)
+        let asked: std.sync.Channel<Call> = std.sync.Channel.unbounded()
+        let out = asked.sink()
+        scope {
+            let window = fork { hear_calls(calls, root, 0, out) }
+            for _ in 0..1_000_000 { if is_open(calls, root) { break } }
+            assert is_open(calls, root) && !is_open(calls, dir)
+            // Another folder inside it is another project, unless it's only about files.
+            assert !hand_over(calls, "$root/sub", places, false)
+            for by in [root.clone(), ""] {
+                assert hand_over(calls, by, places, true)
+                let heard: Option<Call> = try asked.recv()
+                let assert .Some(got) = heard
+                assert got.front && got.places.len() == 1 && got.places[0].path == "$root/sub/a"
+                assert got.places[0].to is .Some(to) && to.line == 1
+            }
+            // The window closes: it finds that nobody listens when the next note comes.
+            asked.close()
+            assert hand_over(calls, root, places, false)
+            std.tasks.Task.join_ok(move window)
+        }
+        std.sync.Sink.release(move out)
+        std.sync.Channel.release(move asked)
+        assert !is_open(calls, root) && !hand_over(calls, root, places, false)
+
+        // A window that's stuck doesn't keep anyone waiting for good, and the note doesn't stay behind.
+        let fd = std.sys.Fs.open("$calls/${lock_name(root)}", .ReadWriteCreate)?
+        let held: Option<()> = try std.sys.Fs.lock(fd, .Exclusive)
+        assert held is .Some(_) && !hand_over(calls, root, places, false)
+        assert take_calls(calls, root).is_empty()
+        std.sys.Fs.close(move fd)?
+    }
+}

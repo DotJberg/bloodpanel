@@ -97,6 +97,8 @@ pub struct App {
     /// A letter for each changed path, and a dot for each folder that holds one.
     pub marks: std.Map<str, str> = std.Map.new()
     pub todo: Option<Todo> = .None
+    /// Above 0 for a second or two after a key, so that nothing else takes the next one.
+    pub typing: u32 = 0
     pub search: Search = Search {}
     pub saving: Option<Saving> = .None
     pub ruler: Ruler = Ruler {}
@@ -396,9 +398,10 @@ pub fn App.on(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .TipDue => { if std.mem.take(mut a.tip) is .Some(tip) { tip.shows = true; a.tip = .Some(move tip) }; return }
         // These come by themselves.
-        .Tick | .Fresh(_) | .Answer(_) | .Pictured { .. } | .Size { .. } | .SaveMore => ()
+        .Tick | .Fresh(_) | .Answer(_) | .Pictured { .. } | .Size { .. } | .SaveMore | .GlowBeat => ()
         _ => a.tip = .None
     }
+    if msg is .Key { .. } || msg is .Type { .. } || msg is .Compose(_) { a.typing = 2 } else if msg is .Tick { a.typing = a.typing.saturating_sub(1) }
     if a.search_on(msg, mut cmds) || a.tabs_on(msg, mut cmds) || a.settings_on(msg, mut cmds) { return }
     match move msg {
         // Ask about whatever is left once that's done.
@@ -435,6 +438,12 @@ pub fn App.on(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Choose(pick) => a.pick = .Some(pick)
         .Take { path, geo } => {
             a.todo = .Some(.Take(move path))
+            cmds.focus(EDITOR())
+        }
+        .Called(call) => if call.places.len() > 0 {
+            a.back.clear()
+            a.picked = ""
+            a.todo = .Some(.Called(move call))
             cmds.focus(EDITOR())
         }
         .Follow { link, .. } => if a.at < a.files.len() {

@@ -103,6 +103,23 @@ pub fn next_heard() -> Option<str> needs { Menus } {
     .Some(text ?? "")
 }
 
+/// Puts the window above the others, and leaves the keyboard with the program that has it, such as the
+/// one where someone talks to an agent. False when this system can't do one without the other.
+pub fn show_window() -> bool needs { Menus } {
+    if !(std.os.target() is .MacOs) { return false }
+    let all = Menus.ask(Menus.ask(Menus.class(c"NSApplication"), Menus.sel(c"sharedApplication")), Menus.sel(c"windows"))
+    for i in 0..Menus.ask(all, Menus.sel(c"count")) {
+        let window = Menus.ask_with(all, Menus.sel(c"objectAtIndex:"), i)
+        let small = Menus.ask(window, Menus.sel(c"isMiniaturized")) & 255 != 0
+        // The others are the Mac's own, such as the one that says what a button does.
+        if !small && Menus.ask(window, Menus.sel(c"canBecomeMainWindow")) & 255 == 0 { continue }
+        if small { let _ = Menus.ask_with(window, Menus.sel(c"deminiaturize:"), 0) }
+        let _ = Menus.ask(window, Menus.sel(c"orderFrontRegardless"))
+        return true
+    }
+    false
+}
+
 /// What the Mac calls the keys that are held down.
 priv fn mac_mods(mods: u32) -> u64 {
     (if mods & CMD > 0 { 1u64 << 20 } else { 0 }) | (if mods & SHIFT > 0 { 1u64 << 17 } else { 0 })

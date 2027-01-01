@@ -31,7 +31,7 @@ test "Windows' paths are written with slashes here, and shown with backslashes" 
     assert is_full("C:/a") && is_full("//pc/share/a") && !is_full("a/b") && !is_full("C:a")
     assert long_path("C:/a") == "\\\\?\\C:\\a" && long_path("//pc/share/a") == "\\\\?\\UNC\\pc\\share\\a"
     let assert .Some(w) = wanted(["C:\\work", "--goto", "C:\\work\\a.txt:12:5"])
-    assert w.path == "C:/work" && split_spot(w.goto) == ("C:/work/a.txt", .Some((12, 5)))
+    assert w.paths == ["C:/work", "C:/work/a.txt:12:5"] && split_spot(w.paths[1]) == ("C:/work/a.txt", .Some((12, 5)))
     assert split_spot("C:/a.txt") == ("C:/a.txt", .None)
     assert places("C:/h", "C:\\h\\Roaming", "").0 == "C:/h/Roaming/BloodPanel/settings.json"
     assert places("C:/h", "", "").0 == "C:/h/AppData/Roaming/BloodPanel/settings.json"

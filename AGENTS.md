@@ -17,7 +17,7 @@ Keep this file to about a page: rules, commands and links. Details go in a comme
 blood check && blood lint
 blood test --skip-tag slow & blood test --tag slow & wait    # all the tests, side by side
 blood build -o bloodpanel
-./bloodpanel [FILE_OR_FOLDER] [--goto FILE:LINE:COLUMN]
+./bloodpanel [FOLDER] [FILE:LINE:COLUMN | FILE:FIRST-LAST]...     # what people type as `bp`
 ./bloodpanel FILE_OR_FOLDER --screenshot out.png     # draws one frame, to look at without a window
 blood build bloodpanel.bench.main -o /tmp/bloodpanel-bench && /tmp/bloodpanel-bench FILE     # or FOLDER WORD
 ```
@@ -29,7 +29,7 @@ When running the app to test it, set `HOME` to another folder (on Windows `APPDA
 ## Product rules
 
 - Reading comes first, but it is a real text editor: typing, undo, find and save must work the way people expect.
-- No AI features, extensions or debugger.
+- No AI features, extensions or debugger. Agents can point at code through `bp`, but never edit, save or press anything in BloodPanel.
 - Never lose unsaved edits. Only write to a file when the user saves it, and never silently overwrite one that changed on disk.
 - Never change Git state.
 - Every text file opens. What BloodPanel doesn't know shows as plain text, never as an error.
@@ -54,7 +54,7 @@ When running the app to test it, set `HOME` to another folder (on Windows `APPDA
 
 ## Names and looks
 
-- The product is **BloodPanel**. The command, package and repo are `bloodpanel`.
+- The product is **BloodPanel**. The command is `bp`, and the package, program file and repo are `bloodpanel`.
 - This is an independent project. Don't suggest that it is made or endorsed by Anomaly.
 - Brand colors: red `#E0222F`, off-white `#F4EFEA`, black `#0F0E10`. In the app, red is only for the one main thing to do, the cursor and keywords in code. `looks.blood` has the rest, and `looks_tests.blood` checks that text can be read on it, so add new pairs there.
 - Logo files are in `assets/logo`. Sizes from 16 to 48 px are separate drawings, so don't scale the large icon down to make them.

@@ -30,6 +30,8 @@ CloseApplications=no
 
 [Files]
 Source: "{#Out}\bloodpanel.exe"; DestDir: "{app}"; Flags: ignoreversion
+; The same program again under the name of the command. A link or a script would not work in every terminal.
+Source: "{#Out}\bloodpanel.exe"; DestDir: "{app}"; DestName: "bp.exe"; Flags: ignoreversion
 Source: "{#Out}\LICENSES.txt"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
@@ -58,14 +60,12 @@ Root: HKCU; Subkey: "Software\Classes\Applications\bloodpanel.exe\shell\open\com
 Filename: "{app}\bloodpanel.exe"; Description: "Open BloodPanel"; Flags: nowait postinstall skipifsilent
 
 [Code]
-{ Whether BloodPanel is open. Windows doesn't let anyone write to a program that runs. }
-function InUse: Boolean;
+{ Whether a program is open. Windows doesn't let anyone write to a program that runs. }
+function IsRunning(Name: String): Boolean;
 var
-  Name: String;
   Stream: TFileStream;
 begin
   Result := False;
-  Name := ExpandConstant('{app}\bloodpanel.exe');
   if not FileExists(Name) then exit;
   try
     Stream := TFileStream.Create(Name, fmOpenReadWrite);
@@ -73,6 +73,11 @@ begin
   except
     Result := True;
   end;
+end;
+
+function InUse: Boolean;
+begin
+  Result := IsRunning(ExpandConstant('{app}\bloodpanel.exe')) or IsRunning(ExpandConstant('{app}\bp.exe'));
 end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;

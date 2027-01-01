@@ -92,8 +92,7 @@ test "the first screen opens a folder or a file, and remembers them" {
         let dir = slashed(std.sys.Fs.resolve(temp.path())?)
         std.sys.Fs.make_dir_all("$dir/work")?
         std.sys.Fs.write_atomic("$dir/one.txt", "1")?
-        let assert .Some(w) = wanted([])
-        let assert .Ok(a) = open_wanted(w)
+        let assert .Ok(a) = open_wanted("", [])
         a.read_settings(dir)
         feed_app(mut a, [.Key { key: .Char { ch: 'o' }, mods: ui.Mods { cmd: true } }])
         assert a.pick == .Some(.Either)
@@ -103,7 +102,7 @@ test "the first screen opens a folder or a file, and remembers them" {
         act(mut a, .Take { path: "$dir/work", geo: GEO })
         assert a.root == "" && a.launch == "$dir/work"
 
-        let assert .Ok(b) = open_wanted(w)
+        let assert .Ok(b) = open_wanted("", [])
         b.read_settings(dir)
         assert b.recent == ["$dir/one.txt"]
         act(mut b, .Take { path: "$dir/work", geo: GEO })
@@ -111,7 +110,7 @@ test "the first screen opens a folder or a file, and remembers them" {
         assert b.recent == ["$dir/work/", "$dir/one.txt"]
 
         // One that's gone says so, and leaves the list.
-        let assert .Ok(c) = open_wanted(w)
+        let assert .Ok(c) = open_wanted("", [])
         c.read_settings(dir)
         std.sys.Fs.remove("$dir/one.txt")?
         act(mut c, .Take { path: "$dir/one.txt", geo: GEO })

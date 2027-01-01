@@ -20,13 +20,15 @@ Get it from **[dotjberg.com/bloodpanel/download](https://dotjberg.com/bloodpanel
 brew install --cask dotjberg/tap/bloodpanel
 ```
 
+Then `bp .` opens the folder you're in, and `bp --help` shows the rest.
+
 ## Why
 
 AI agents write more of our code, so we spend less time typing it and more time checking it. Most editors are still built around typing. BloodPanel is built for reading first: open a project, see what changed, understand it, fix what needs fixing, and get back to work.
 
 ## What it does
 
-- Opens a file or folder from the command line or another app
+- Opens files, folders and lines from the command line or another app, in the window that already has the project open
 - Shows syntax colors for common languages, and plain text for everything else
 - Shows Git changes in the file list, beside each line and as a diff
 - Edits and saves when you need to
@@ -39,6 +41,22 @@ AI agents write more of our code, so we spend less time typing it and more time 
 - Runs on macOS, Linux and Windows
 
 It won't have AI features, extensions or a debugger.
+
+## Let your agent show you code
+
+Ask your agent "where do we check the password?" and have it open the answer in BloodPanel, with the lines lit up. Any agent that can run commands can do it:
+
+```sh
+bp . src/login.ts:40-62 src/session.ts:12
+```
+
+`bp --skill` prints the instructions for it. To install them for Claude Code:
+
+```sh
+mkdir -p ~/.claude/skills/bp && bp --skill > ~/.claude/skills/bp/SKILL.md
+```
+
+For other agents, put one line in your `AGENTS.md`: "To show me code, use `bp`. Run `bp --skill` to see how."
 
 ## Built with Blood
 
