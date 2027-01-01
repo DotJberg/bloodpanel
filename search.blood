@@ -387,9 +387,9 @@ pub fn App.search_on(mut a: App, msg: Msg, mut cmds: ui.Cmds<Msg>) -> bool {
 
 // Drawing it.
 
-pub fn SEARCH() -> ui.Id { ui.key("root").child("body").child("main").child("search").child("query") }
-pub fn SEARCH_WITH() -> ui.Id { ui.key("root").child("body").child("main").child("swap").child("query") }
-pub fn SEARCH_ONLY() -> ui.Id { ui.key("root").child("body").child("main").child("only").child("query") }
+pub fn SEARCH() -> ui.Id { ui.key("root").child("all").child("body").child("main").child("search").child("query") }
+pub fn SEARCH_WITH() -> ui.Id { ui.key("root").child("all").child("body").child("main").child("swap").child("query") }
+pub fn SEARCH_ONLY() -> ui.Id { ui.key("root").child("all").child("body").child("main").child("only").child("query") }
 
 /// Room for the ticks, when there are any.
 fn Search.tick_w(s: Search) -> f32 { if s.replace && s.did is .None { PAD + TICK + 4.0 } else { 0.0 } }

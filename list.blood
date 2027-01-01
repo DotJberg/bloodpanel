@@ -10,11 +10,11 @@ fn letter_color(hue: Hues, letter: str) -> u32 {
     }
 }
 
-pub fn LIST() -> ui.Id { ui.key("root").child("body").child("list") }
+pub fn LIST() -> ui.Id { ui.key("root").child("all").child("body").child("list") }
 
 /// Width of the strip that resizes the list.
 const EDGE_W: f32 = 6.0
-/// Room above the list for searching and the tabs, and below it for the branch and the theme.
+/// Room above the list for searching and the tabs, and below it for the branch and the settings.
 const LIST_HEAD: f32 = 80.0
 const LIST_FOOT: f32 = 36.0
 const SIDE_PAD: f32 = 8.0
@@ -64,8 +64,7 @@ pub fn draw_list(a: App, mut v: ui.View<Msg>, hue: Hues, geo: Geo, width: f32) {
                 v.decorative()
             }
             v.text_box("branch", a.branch, .Fill, .Hug, v.style(ui.Style { color: .Some(rgb(hue.soft)), font: ui.Font.sized(11.5, ui.FACE_REGULAR) }))
-            let (symbol, name) = match a.theme { .System => ("circle.lefthalf.filled", "Auto"), .Light => ("sun.max", "Light"), .Dark => ("moon", "Dark") }
-            draw_link(mut v, hue, "theme", name, symbol, .None, .NextTheme)
+            draw_link(mut v, hue, "settings", "Settings", "gearshape", .None, .Settings(true))
         }
     }
     v.on_input_masked(ui.InputMask.of(.Wheel).with(.Key).union(ui.InputMask.focus_change())) { move ev =>
@@ -98,10 +97,12 @@ pub fn draw_list(a: App, mut v: ui.View<Msg>, hue: Hues, geo: Geo, width: f32) {
 /// Shortcuts that belong to the window, whichever part has the keyboard.
 pub fn window_key(key: ui.KeyIn, mods: ui.Mods) -> bool {
     if key is .F { n: 3 } { return true }
+    if mods.ctrl && key is .Tab { return true }
+    if mods.cmd && mods.opt && (key is .Left || key is .Right) { return true }
     let .Char { ch } = key else { return false }
     if mods.ctrl && mods.shift && (ch == 'g' || ch == 'G') { return true }
     if !mods.cmd { return false }
-    match ch { 'b' | 'f' | 'F' | 'g' | 'G' | 'p' | '[' => true, 'e' | 'E' | 'h' | 'H' => mods.shift, 's' => mods.opt, _ => false }
+    match ch { 'b' | 'f' | 'F' | 'g' | 'G' | 'p' | '[' | ']' | '{' | '}' | 'w' | ',' => true, '1' | '2' | '3' | '4' | '5' | '6' | '7' | '8' | '9' => true, 'e' | 'E' | 'h' | 'H' | 't' | 'T' => mods.shift, 's' => mods.opt, _ => false }
 }
 
 fn draw_row(a: App, row: Row, ix: u64, picked: bool, mut v: ui.View<Msg>, hue: Hues, geo: Geo) {

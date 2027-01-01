@@ -1,0 +1,234 @@
+/// The tabs above the text. A file that's only been looked at shares one tab, in italics, with the
+/// next one, until it's edited or chosen a second time. No I/O.
+namespace bloodpanel
+
+pub const TABS_H: f32 = 34.0
+/// A tab without its name: the icon, the cross and the room around them.
+const TAB_REST_W: f32 = 66.0
+const TAB_MIN_W: f32 = 120.0
+const TAB_MAX_W: f32 = 220.0
+/// Room for the two arrows, when there are more tabs than fit.
+const TAB_ARROWS_W: f32 = 64.0
+
+/// No tabs for a single file, which is how it opens without a folder.
+pub fn App.tabs_h(a: App) -> f32 { if a.tabs.len() > 1 || (a.root != "" && a.tabs.len() > 0) { TABS_H } else { 0.0 } }
+
+fn App.file_at(a: App, path: str) -> Option<u64> {
+    for i in 0..a.files.len() { if a.files[i].path == path { return .Some(i) } }
+    .None
+}
+
+fn App.tab_at(a: App, path: str) -> Option<u64> {
+    for i in 0..a.tabs.len() { if a.tabs[i] == path { return .Some(i) } }
+    .None
+}
+
+/// The tab of the file on screen.
+fn App.tab_here(a: App) -> Option<u64> { if a.at < a.files.len() { a.tab_at(a.files[a.at].path) } else { .None } }
+
+/// Gives the file on screen a tab: the one that's only for looking, or a new one beside where you were.
+fn App.add_tab(mut a: App, was: Option<u64>, keep: bool) {
+    if a.at >= a.files.len() { return }
+    let path = a.files[a.at].path.clone()
+    if a.tab_at(path) is .None {
+        let reuse = a.tab_at(a.preview)
+        // Something else can have edited it, such as replacing in the folder.
+        if a.file_at(a.preview) is .Some(i) && a.files[i].buf.dirty() { reuse = .None }
+        if reuse is .Some(i) { a.tabs[i] = path.clone() } else {
+            let to = if was is .Some(i) { std.num.min(i + 1, a.tabs.len()) } else { a.tabs.len() }
+            a.tabs.insert(to, path.clone()) catch { std.NotFound { .. } => return }
+        }
+        a.preview = path.clone()
+    }
+    if keep && a.preview == path { a.preview = "" }
+    a.tab_in_sight()
+}
+
+/// Takes a file's tab away, and lets go of the file. Shows the tab that takes its place.
+fn App.drop_tab(mut a: App, path: str, geo: Geo) {
+    let here = a.at < a.files.len() && a.files[a.at].path == path
+    let at = a.tab_at(path)
+    if at is .Some(i) { a.tabs.remove(i) catch { std.NotFound { .. } => return } }
+    if a.preview == path { a.preview = "" }
+    a.closed.push(path.clone())
+    if a.file_at(path) is .Some(i) {
+        a.files.remove(i) catch { std.NotFound { .. } => return }
+        if a.at > i && a.at < NO_FILE { a.at -= 1 }
+    }
+    if !here { a.tab_in_sight(); return }
+    a.at = NO_FILE
+    a.back.clear()
+    a.note = "Choose a file to read."
+    if a.tabs.is_empty() { a.picked = ""; return }
+    a.todo = .Some(.Open { path: a.tabs[std.num.min(at ?? 0, a.tabs.len() - 1)].clone(), diff: false, geo })
+}
+
+/// Closes a tab, after asking about unsaved edits.
+fn App.close_tab(mut a: App, path: str, geo: Geo, mut cmds: ui.Cmds<Msg>) {
+    let i = a.file_at(path) ?? return
+    if !a.files[i].buf.dirty() {
+        a.drop_tab(path, geo)
+        cmds.focus(if a.tabs.is_empty() && a.list { LIST() } else { EDITOR() })
+        return
+    }
+    a.at = i
+    a.search.open = false
+    a.files[i].bar = .ClosingTab
+    a.tab_in_sight()
+    cmds.focus(BAR().child("save"))
+}
+
+/// Goes to the next or the previous tab, around the end.
+fn App.step_tab(mut a: App, back: bool, geo: Geo) {
+    let n = a.tabs.len()
+    if n == 0 { return }
+    let at = a.tab_here() ?? if back { 0 } else { n - 1 }
+    a.go_tab((at + if back { n - 1 } else { 1 }) % n, geo)
+}
+
+fn App.go_tab(mut a: App, i: u64, geo: Geo) {
+    if i >= a.tabs.len() { return }
+    a.back.clear()
+    a.picked = ""
+    a.todo = .Some(.Open { path: a.tabs[i].clone(), diff: false, geo })
+}
+
+/// What a tab says: the file's name, and its folder if another tab has the same name.
+fn App.tab_name(a: App, i: u64) -> str {
+    let name: str = std.path.file_name(a.tabs[i]) ?? a.tabs[i].clone()
+    for k in 0..a.tabs.len() {
+        if k == i || (std.path.file_name(a.tabs[k]) ?? "") != name { continue }
+        let dir: str = std.path.parent(a.short(a.tabs[i])) ?? ""
+        return if dir == "" || dir == "." { name } else { "$name \u{2014} $dir" }
+    }
+    name
+}
+
+/// About how wide a name is.
+// ponytail: a guess from its letters, measure them if tabs look uneven
+fn name_w(name: str) -> f32 {
+    let w: f32 = 0.0
+    for c in name.chars() { w += if c >= 0x2E80 { 13.0 } else if (c >= 'A' && c <= 'Z') || c == 'm' || c == 'w' || c == '_' || c == 0x2014 { 9.0 } else if c == 'i' || c == 'l' || c == '.' || c == ' ' || c == 't' || c == 'r' || c == 'f' || c == 'j' { 4.8 } else { 7.2 } }
+    w
+}
+
+/// A name, or as much of it as fits in `room` points.
+fn cut_name(name: str, room: f32) -> str {
+    if name_w(name) <= room { return name.clone() }
+    let out = ""
+    for c in name.chars() { if name_w(out) + 20.0 > room { break }; out.push_char(c) }
+    "$out\u{2026}"
+}
+
+/// How wide each tab is. They don't shrink, so names stay readable.
+fn App.tab_widths(a: App) -> Vec<f32> {
+    let out: Vec<f32> = []
+    for i in 0..a.tabs.len() {
+        out.push(std.num.clamp(name_w(a.tab_name(i)) + TAB_REST_W, TAB_MIN_W, TAB_MAX_W))
+    }
+    out
+}
+
+/// The tabs that show, and whether there are more.
+fn App.tabs_seen(a: App, width: f32) -> (u64, u64, Vec<f32>, bool) {
+    let widths = a.tab_widths()
+    let all: f32 = 0.0
+    for w in widths { all += w }
+    let more = all > width + 0.5
+    let room = if more { width - TAB_ARROWS_W } else { width + 0.5 }
+    // No empty space at the end while there are tabs to the left.
+    let (last, used) = (widths.len(), 0.0f32)
+    while last > 0 && used + widths[last - 1] <= room { last -= 1; used += widths[last] }
+    let first = if more { std.num.min(a.tab_first, std.num.min(last, widths.len().saturating_sub(1))) } else { 0 }
+    let end = first
+    used = 0.0
+    while end < widths.len() && used + widths[end] <= room { used += widths[end]; end += 1 }
+    (first, std.num.max(end, std.num.min(first + 1, widths.len())), move widths, more)
+}
+
+fn App.tab_in_sight(mut a: App) {
+    let here = a.tab_here() ?? return
+    let width = layout(a, a.w, a.h, a.cw).pane
+    if here < a.tab_first { a.tab_first = here }
+    loop {
+        let (first, end, _, _) = a.tabs_seen(width)
+        a.tab_first = first
+        if here < end || first >= here { return }
+        a.tab_first += 1
+    }
+}
+
+/// Handles the messages about tabs. False when it's something else.
+fn App.tabs_on(mut a: App, msg: Msg, mut cmds: ui.Cmds<Msg>) -> bool {
+    let geo = layout(a, a.w, a.h, a.cw).geo
+    match msg {
+        .Tab(path) => {
+            // A second click keeps it.
+            if a.at < a.files.len() && a.files[a.at].path == path && a.preview == path && !a.search.open { a.preview = "" }
+            if a.tab_at(path) is .Some(i) { a.go_tab(i, geo) }
+            cmds.focus(EDITOR())
+        }
+        .TabClose(path) => a.close_tab(path, geo, mut cmds)
+        .TabCloseHere => if a.search.open { a.search.open = false; cmds.focus(EDITOR()) }
+            else if a.at < a.files.len() { a.close_tab(a.files[a.at].path.clone(), geo, mut cmds) } else { return false }
+        .TabDiscard => if a.at < a.files.len() {
+            a.drop_tab(a.files[a.at].path.clone(), geo)
+            cmds.focus(if a.tabs.is_empty() && a.list { LIST() } else { EDITOR() })
+        }
+        .TabStep(back) => { a.step_tab(back, geo); cmds.focus(EDITOR()) }
+        // The last one is always 9, like in a browser.
+        .TabNumber(n) => { a.go_tab(if n == 9 { a.tabs.len().saturating_sub(1) } else { n - 1 }, geo); cmds.focus(EDITOR()) }
+        .TabReopen => {
+            let path = a.closed.pop() ?? return true
+            a.todo = .Some(.Open { path: move path, diff: false, geo })
+            cmds.focus(EDITOR())
+        }
+        .TabScroll(back) => a.tab_first = if back { a.tab_first.saturating_sub(1) } else { a.tabs_seen(layout(a, a.w, a.h, a.cw).pane).0 + 1 }
+        _ => return false
+    }
+    true
+}
+
+fn draw_tabs(a: App, mut v: ui.View<Msg>, hue: Hues, width: f32) {
+    let (first, end, widths, more) = a.tabs_seen(width)
+    let here: Option<u64> = if a.search.open { .None } else { a.tab_here() }
+    let look = v.style(ui.Style { bg: .Some(rgb(hue.bar)), clip_children: true })
+    v.row("tabs", ui.Box { h: .Fixed(TABS_H), align: .Center, style: look }) { mut v =>
+        for i in first..end {
+            let path = a.tabs[i]
+            let on = here == .Some(i)
+            let dirty = a.file_at(path) is .Some(f) && a.files[f].buf.dirty()
+            let box = v.style(ui.Style { bg: .Some(rgb(if on { hue.side } else { hue.bar })), hover_bg: .Some(rgb(if on { hue.side } else { hue.hover })), clip_children: true })
+            v.row_ix(i, ui.Box { w: .Fixed(widths[i]), h: .Fill, align: .Center, style: box }) { mut v =>
+                v.row("pick", ui.Box { h: .Fill, align: .Center, gap: 6.0, pad: ui.Insets { left: 10.0, specified: true } }) { mut v =>
+                    v.on_click(.Tab(path.clone()))
+                    let name = a.tab_name(i)
+                    v.describe_label(if dirty { "$name, edited" } else { name.clone() })
+                    if on { v.describe(ui.SELECTED, "") }
+                    draw_icon(mut v, hue, std.path.file_name(path) ?? "")
+                    draw_line_of(mut v, "name", cut_name(name, widths[i] - TAB_REST_W + 2.0), 12.5, if on { hue.text } else { hue.soft }, if path == a.preview { FACE_SLANT } else { ui.FACE_REGULAR })
+                    v.decorative()
+                }
+                let shape = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(rgb(hue.button_hover)), radius: 5.0 })
+                v.row("close", ui.Box { w: .Fixed(20.0), h: .Fixed(20.0), pad: ui.Insets.all(4.0), style: shape }) { mut v =>
+                    v.on_click(.TabClose(path.clone()))
+                    v.describe_label("Close ${a.tab_name(i)}")
+                    let (symbol, size): (str, f32) = if dirty { ("circle.fill", 8.0) } else { ("xmark", 9.5) }
+                    picture(mut v, hue, "icon", symbol, 12.0, size, rgb(if dirty { hue.text } else { hue.quiet }))
+                    v.decorative()
+                }
+                v.spacer("end", .Fixed(7.0), .Fixed(1.0))
+                v.col("line", ui.Box { w: .Fixed(1.0), h: .Fill, style: v.style(ui.Style { bg: .Some(rgb(hue.rule)) }) }) { _ => () }
+            }
+            v.on_input_masked(ui.InputMask.pointer()) { move ev => if ev.kind is .Down { button: .Middle, .. } { .Send(.TabClose(path.clone())) } else { .Pass } }
+        }
+        if !more { return }
+        v.spacer("rest", .Fill, .Fixed(1.0))
+        icon_button(mut v, hue, "left", "Show the tabs before these", "chevron.left", .Quiet, .TabScroll(true))
+        icon_button(mut v, hue, "right", "Show the tabs after these", "chevron.right", .Quiet, .TabScroll(false))
+        v.spacer("edge", .Fixed(6.0), .Fixed(1.0))
+    }
+    v.on_input_masked(ui.InputMask.of(.Wheel)) { move ev =>
+        match ev.kind { .Wheel { dx, dy, .. } if more && (dx + dy > 2.0 || dx + dy < -2.0) => .Send(.TabScroll(dx + dy < 0.0)), _ => .Pass }
+    }
+}

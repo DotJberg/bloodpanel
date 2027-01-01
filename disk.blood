@@ -121,12 +121,14 @@ fn Editor.fetch(mut s: Editor, from: u64, end: u64, lo: u64, hi: u64) -> Vec<Vec
 /// Fetches what a table or a record is about to show.
 pub fn App.ready(mut a: App) needs { std.sys.Fs } {
     if a.at >= a.files.len() { return }
+    // Editing a file keeps its tab.
+    if a.files[a.at].buf.dirty() && a.preview == a.files[a.at].path { a.preview = "" }
     if a.files[a.at].data.look { a.files[a.at].look_again(layout(a, a.w, a.h, a.cw).geo) }
     if a.files[a.at].data.view != .Text {
         a.files[a.at].index()
         a.files[a.at].settle()
     }
-    if a.files[a.at].data.view == .Page { a.files[a.at].make_paper() }
+    if a.files[a.at].data.view == .Page { a.files[a.at].make_paper(); a.find_pictures() }
     a.files[a.at].find_all()
     if std.mem.replace(mut a.files[a.at].find.send, false) {
         a.search.id += 1
@@ -222,7 +224,7 @@ fn Editor.picked_cell(mut s: Editor) -> str needs { std.sys.Fs } {
 pub fn open_any(path: str) -> Result<App, str> needs { std.sys.Fs } {
     let st = stat_real(path)
     if !(st is .Some(f) && f.kind is .Dir) { return .Ok(App.of(open(path)?)) }
-    let a = App { w: 1280.0, h: 800.0, root: std.sys.Fs.resolve(path) ?? return .Err("can't open $path"), list: true }
+    let a = App { w: 1280.0, h: 800.0, root: std.sys.Fs.resolve(path) ?? return .Err("can't open $path"), list: true, at: NO_FILE }
     a.items = list_folder(a.root, 0, a.unfolded)
     .Ok(move a)
 }
@@ -256,9 +258,8 @@ fn list_folder(dir: str, depth: u64, unfolded: std.Set<str>) -> Vec<Item> needs 
 /// Brings a file to the front, opening it if it isn't open yet.
 pub fn App.show(mut a: App, path: str, diff: bool, geo: Geo, to: Option<Goto> = .None) needs { std.sys.Fs } {
     a.search.open = false
-    let found: Option<u64> = .None
-    for i in 0..a.files.len() { if a.files[i].path == path { found = .Some(i) } }
-    if found is .Some(i) {
+    let was = a.tab_here()
+    if a.file_at(path) is .Some(i) {
         a.at = i
         a.files[i].check_disk()
         a.files[i].check_head()
@@ -275,6 +276,7 @@ pub fn App.show(mut a: App, path: str, diff: bool, geo: Geo, to: Option<Goto> = 
             }
         }
     }
+    a.add_tab(was, false)
     if to is .Some(spot) {
         if spot.word != "" { a.files[a.at].find.open = true }
         let room = layout(a, a.w, a.h, a.cw).geo
@@ -338,15 +340,15 @@ fn write_in_place(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoE
 }
 
 fn Editor.save(mut s: Editor) needs { std.sys.Fs, std.os.Libc } {
-    if s.locked is .Some(why) { s.bar = .Note(why.clone()); s.closing = false; return }
+    if s.locked is .Some(why) { s.bar = .Note(why.clone()); s.closing = .Nothing; return }
     if stamp_of(s.path) != s.stamp {
-        s.closing = false
+        s.closing = .Nothing
         if s.buf.dirty() { s.bar = .Changed } else { s.reload() }
         return
     }
     match write(s.path, s.buf.text()) {
         .Ok(_) => { s.stamp = stamp_of(s.path); s.buf.mark_saved(); s.bar = .None; s.data.look = true }
-        .Err(why) => { s.bar = .Note("Couldn't save ${s.name}: $why."); s.closing = false }
+        .Err(why) => { s.bar = .Note("Couldn't save ${s.name}: $why."); s.closing = .Nothing }
     }
 }
 
@@ -445,7 +447,7 @@ fn App.swap_ticked(mut a: App) needs { std.sys.Fs } {
 /// `save_more` only does a few, and the main loop calls it again until `saving` is empty.
 fn App.save_all(mut a: App, closing: bool) -> bool needs { std.sys.Fs, std.os.Libc } {
     let job = Saving { closing }
-    for i in 0..a.files.len() { if a.files[i].buf.dirty() && a.files[i].locked is .None { job.files.push(i) } }
+    for i in 0..a.files.len() { if a.files[i].buf.dirty() && a.files[i].locked is .None { job.files.push(a.files[i].path.clone()) } }
     a.saving = .Some(move job)
     a.save_more()
 }
@@ -455,9 +457,10 @@ fn App.save_more(mut a: App) -> bool needs { std.sys.Fs, std.os.Libc } {
     let .Some(job) = std.mem.take(mut a.saving) else { return false }
     for _ in 0..4 {
         if job.at == job.files.len() { break }
-        let i = job.files[job.at]
+        let found = a.file_at(job.files[job.at])
         job.at += 1
-        // Someone can have saved or undone it in the meantime.
+        // Someone can have closed, saved or undone it in the meantime.
+        let .Some(i) = found else { continue }
         if !a.files[i].buf.dirty() { continue }
         a.files[i].save()
         if a.files[i].buf.dirty() { job.failed.push(a.short(a.files[i].path)) }
@@ -468,14 +471,15 @@ fn App.save_more(mut a: App) -> bool needs { std.sys.Fs, std.os.Libc } {
     job.closing
 }
 
-/// Reads the theme chosen last time, and what the Mac is set to. `home` is the person's own folder.
+/// Reads the settings from last time, and what the Mac is set to. `home` is the person's own folder.
 // ponytail: only knows where macOS keeps these, add the folders for Windows and Linux when they're supported
-pub fn App.read_theme(mut a: App, home: str) needs { std.sys.Fs } {
+pub fn App.read_settings(mut a: App, home: str) needs { std.sys.Fs } {
     a.mac_prefs = "$home/Library/Preferences/.GlobalPreferences.plist"
     a.settings = "$home/Library/Application Support/BloodPanel/settings.json"
     let saved: Option<Vec<u8>> = try std.sys.Fs.read(a.settings)
     if saved is .Some(bytes) {
         let text = std.text.from_utf8_lossy(bytes)
+        a.web_images = !text.contains("\"web_images\": false")
         a.theme = if text.contains("\"theme\": \"light\"") { .Light } else if text.contains("\"theme\": \"dark\"") { .Dark } else { .System }
     }
     a.check_mac()
@@ -493,13 +497,13 @@ fn App.check_mac(mut a: App) needs { std.sys.Fs } {
     a.mac_light = !std.text.from_utf8_lossy(bytes).contains("\u{13}AppleInterfaceStyle")
 }
 
-fn App.save_theme(mut a: App) needs { std.sys.Fs } {
+fn App.save_settings(mut a: App) needs { std.sys.Fs } {
     if a.settings == "" { return }
     let name = match a.theme { .System => "system", .Light => "light", .Dark => "dark" }
     let dir: Option<str> = try std.path.parent(a.settings)
     let saved = dir is .Some(up) && (try std.sys.Fs.make_dir_all(up)) is .Ok(_)
-        && (try std.sys.Fs.write_atomic(a.settings, "{\n  \"theme\": \"$name\"\n}\n")) is .Ok(_)
-    if !saved { a.say("The theme changed, but BloodPanel couldn't save that for next time.") }
+        && (try std.sys.Fs.write_atomic(a.settings, "{\n  \"theme\": \"$name\",\n  \"web_images\": ${a.web_images}\n}\n")) is .Ok(_)
+    if !saved { a.say("That changed, but BloodPanel couldn't save it for next time.") }
 }
 
 /// Carries out whatever the last message asked for.
@@ -510,8 +514,8 @@ pub fn App.perform(mut a: App, mut cmds: ui.Cmds<Msg>, host: u64) needs { ui.Win
         .Some(.List) => a.items = list_folder(a.root, 0, a.unfolded)
         .Some(.Swap) => a.swap_ticked()
         .Some(.SaveAll(closing)) => if a.save_all(closing) { a.close_next(mut cmds) }
-        .Some(.SaveTheme) => a.save_theme()
-        .Some(.CheckTheme) => a.check_mac()
+        .Some(.SaveSettings) => a.save_settings()
+        .Some(.LookAround) => { a.check_mac(); a.check_pictures() }
         .Some(.SaveMore) => if a.save_more() { a.close_next(mut cmds) }
         _ => ()
     }
@@ -519,10 +523,10 @@ pub fn App.perform(mut a: App, mut cmds: ui.Cmds<Msg>, host: u64) needs { ui.Win
     a.files[a.at].perform(host)
     a.ready()
     a.ready_page(host)
-    if a.files[a.at].closing && !a.files[a.at].buf.dirty() {
-        a.files[a.at].closing = false
-        a.close_next(mut cmds)
-    }
+    if a.files[a.at].closing == .Nothing || a.files[a.at].buf.dirty() { return }
+    if std.mem.replace(mut a.files[a.at].closing, .Nothing) == .Window { a.close_next(mut cmds); return }
+    a.close_tab(a.files[a.at].path.clone(), layout(a, a.w, a.h, a.cw).geo, mut cmds)
+    a.perform(mut cmds, host)
 }
 
 fn Editor.perform(mut s: Editor, host: u64) needs { ui.WindowHost, std.sys.Fs, std.os.Libc } {
@@ -536,7 +540,7 @@ fn Editor.perform(mut s: Editor, host: u64) needs { ui.WindowHost, std.sys.Fs, s
         .CheckDisk => { s.check_disk(); s.check_head() }
         .Reload => s.reload()
         .KeepMine => { s.stamp = stamp_of(s.path); s.buf.mark_unsaved() }
-        .Open { .. } | .Follow { .. } | .List | .Swap | .SaveAll(_) | .SaveMore | .SaveTheme | .CheckTheme => ()
+        .Open { .. } | .Follow { .. } | .List | .Swap | .SaveAll(_) | .SaveMore | .SaveSettings | .LookAround => ()
     }
     s.compare()
 }

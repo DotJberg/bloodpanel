@@ -18,20 +18,38 @@ pub struct Fresh { pub changes: Vec<Change>, pub branch: str, pub failed: bool =
 /// One row of the list beside the text. Numbers point into `App.files`, `App.changes` and `App.items`.
 pub enum Row { Heading(str), Unsaved(u64), Changed(u64), Item(u64) }
 
-/// Saving many files, a few at a time. Numbers point into `App.files`.
-pub struct Saving { pub files: Vec<u64> = [], pub at: u64 = 0, pub failed: Vec<str> = [], pub closing: bool = false }
+/// Saving many files, a few at a time.
+pub struct Saving { pub files: Vec<str> = [], pub at: u64 = 0, pub failed: Vec<str> = [], pub closing: bool = false }
 
 /// What the list beside the text shows.
 @derive(Copy, Eq)
 pub enum Side { Files, Changes }
 
+/// `App.at` when nothing is open.
+pub const NO_FILE: u64 = 0xFFFF_FFFF
+
 pub struct App {
     /// The open folder, or empty when only a file was opened.
     pub root: str = ""
     /// Every file opened so far, so edits, undo and scroll positions survive going back and forth.
-    // ponytail: never lets go of a file, drop the oldest unedited ones if memory becomes a problem
+    /// Closing a file's tab lets go of it.
+    // ponytail: keeps files that only shared a tab, drop the oldest unedited ones if memory becomes a problem
     pub files: Vec<Editor> = []
+    /// The one on screen, or `NO_FILE`.
     pub at: u64 = 0
+    /// The paths of the files with a tab, and the one that the next file takes over.
+    pub tabs: Vec<str> = []
+    pub preview: str = ""
+    /// The first tab that shows, when they don't all fit.
+    pub tab_first: u64 = 0
+    pub closed: Vec<str> = []
+    /// The settings are showing.
+    pub choosing: bool = false
+    pub web_images: bool = true
+    /// Pictures on pages, by where they come from, and how often that changed.
+    pub pictures: std.Map<str, Picture> = std.Map.new()
+    pub pictures_rev: u64 = 0
+    pub orders: Vec<Order> = []
     /// Shown in place of the text while no file is open.
     pub note: str = "Choose a file to read."
     pub list: bool = false
@@ -43,7 +61,7 @@ pub struct App {
     pub mac_light: bool = false
     pub mac_prefs: str = ""
     pub mac_stamp: Option<Stamp> = .None
-    /// The file that remembers the theme. Empty when nothing should be remembered.
+    /// The file that remembers the settings. Empty when nothing should be remembered.
     pub settings: str = ""
     pub list_w: f32 = 260.0
     /// Whether the file list has the keyboard, and the row it's on, as `App.row_key` names it.
@@ -79,7 +97,7 @@ pub fn App.say(mut a: App, text: str) {
     if a.at < a.files.len() { a.files[a.at].bar = .Note(text.clone()) } else { a.note = text.clone() }
 }
 
-pub fn App.of(move file: Editor) -> App { App { files: [move file] } }
+pub fn App.of(move file: Editor) -> App { let path = file.path.clone(); App { files: [move file], tabs: [move path] } }
 
 /// The path as shown to people: relative to the open folder.
 pub fn App.short(a: App, path: str) -> str {
@@ -200,7 +218,9 @@ fn App.fold(mut a: App, move path: str) {
 pub fn App.close_next(mut a: App, mut cmds: ui.Cmds<Msg>) {
     for i in 0..a.files.len() {
         if !a.files[i].buf.dirty() || a.files[i].let_go { continue }
+        let was = a.tab_here()
         a.at = i
+        a.add_tab(was, true)
         a.search.open = false
         a.files[i].bar = .Closing
         cmds.focus(BAR().child("save"))
@@ -243,10 +263,14 @@ fn App.follow(mut a: App, link: u64, geo: Geo) {
         if n is .Some(line) { spot = .Some((line, 1)) }
     }
     if path.contains(":") { a.files[a.at].bar = .Note("BloodPanel can't open links like $to."); return }
-    let dir: str = std.path.parent(a.files[a.at].path) ?? ""
-    // A slash in front means the top of the project, like it does on GitHub.
-    let full = if path.starts_with("/") && a.root != "" { "${a.root}$path" } else if path.starts_with("/") || dir == "" { move path } else { std.path.normalize("$dir/$path") }
+    let full = a.linked(path)
     a.todo = .Some(.Follow { path: move full, part: move part, geo, to: if spot is .Some((line, col)) { .Some(Goto { line: line.saturating_sub(1), col: col.saturating_sub(1) }) } else { .None } })
+}
+
+/// The path that a page means by `path`. A slash in front is the top of the project, like it is on GitHub.
+fn App.linked(a: App, path: str) -> str {
+    let dir: str = std.path.parent(a.files[a.at].path) ?? ""
+    if path.starts_with("/") && a.root != "" { "${a.root}$path" } else if path.starts_with("/") || dir == "" { path.clone() } else { std.path.normalize("$dir/$path") }
 }
 
 /// Turns `%20` and the like back into what they stand for.
@@ -260,7 +284,7 @@ fn unescape(text: str) -> str {
 fn App.main_id(a: App) -> ui.Id { if a.search.open { SEARCH() } else { EDITOR() } }
 
 pub fn App.on(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
-    if a.search_on(msg, mut cmds) { return }
+    if a.search_on(msg, mut cmds) || a.tabs_on(msg, mut cmds) || a.settings_on(msg, mut cmds) { return }
     match move msg {
         // Ask about whatever is left once that's done.
         .CloseAsked if a.saving is .Some(_) => if std.mem.take(mut a.saving) is .Some(job) { job.closing = true; a.saving = .Some(move job) }
@@ -274,10 +298,14 @@ pub fn App.on(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             a.close_next(mut cmds)
         }
         .FocusOn(id) => cmds.focus(id)
+        .TabCloseHere => cmds.quit()
+        .Pictured { from, picture } => { a.pictures.insert(from.clone(), picture); a.pictures_rev += 1 }
         .Focus => cmds.focus(if a.list && a.files.is_empty() { LIST() } else { EDITOR() })
         .Open { path, diff, geo } => {
             a.picked = "${if diff { "c" } else { "f" }}$path"
             a.back.clear()
+            // A second click keeps the tab.
+            if a.at < a.files.len() && a.files[a.at].path == path && a.preview == path && !a.search.open { a.preview = "" }
             a.todo = .Some(.Open { path: move path, diff, geo })
             cmds.focus(EDITOR())
         }
@@ -305,13 +333,8 @@ pub fn App.on(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             a.list = true
             cmds.focus(LIST())
         }
-        .NextTheme => {
-            // Skip the one that wouldn't look any different.
-            a.theme = match a.theme { .System => if a.mac_light { .Dark } else { .Light }, .Light => if a.mac_light { .System } else { .Dark }, .Dark => if a.mac_light { .Light } else { .System } }
-            a.todo = .Some(.SaveTheme)
-        }
         .Tick => {
-            if a.todo is .None { a.todo = .Some(.CheckTheme) }
+            if a.todo is .None { a.todo = .Some(.LookAround) }
             if a.at < a.files.len() { a.files[a.at].on(.Tick, mut cmds) }
         }
         .ToggleList => if a.root != "" {
@@ -325,7 +348,11 @@ pub fn App.on(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .ListKey { key, geo, h } => a.list_key(key, geo, h, mut cmds)
         .Edge { over, held } => { a.over_edge = over; a.sizing = held }
         .ListWidth(w) => a.list_w = w
-        .Size { w, h, cw } => { a.w = w; a.h = h; a.cw = cw }
+        .Size { w, h, cw } => {
+            let other = w != a.w
+            a.w = w; a.h = h; a.cw = cw
+            if other { a.tab_in_sight() }
+        }
         .Fresh(found) => {
             a.refresh(move found)
             a.todo = .Some(.List)

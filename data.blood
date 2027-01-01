@@ -490,7 +490,7 @@ fn Editor.data_key(mut s: Editor, key: ui.KeyIn, mods: ui.Mods, geo: Geo) {
         }
         .Escape => {
             if s.data.typed != "" { s.data.typed = "" }
-            else if !(s.bar is .None) { s.bar = .None; s.closing = false }
+            else if !(s.bar is .None) { s.bar = .None; s.closing = .Nothing }
             else if s.find.open { s.find_close() }
             else if !table && s.data.is_table() { s.show_as(.Table, geo) }
         }

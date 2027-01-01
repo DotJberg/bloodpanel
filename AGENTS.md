@@ -2,7 +2,7 @@
 
 A fast, lightweight, cross-platform text editor, built first for **reading** code and data, much of it written by AI agents. Written in [Blood](https://github.com/anomalyco/blood).
 
-Status: steps 1 to 5 work: it opens a file or a folder, in color, can edit, undo and save, shows what changed since Git's `HEAD`, shows data files as tables and records, points out their format errors, finds files and text, replaces text in a file or a folder, and shows Markdown as a page. It has a dark and a light theme. Update this file when a decision changes or a command starts working. Don't document commands that haven't been run.
+Status: steps 1 to 5 work: it opens a file or a folder, in color, can edit, undo and save, shows what changed since Git's `HEAD`, shows data files as tables and records, points out their format errors, finds files and text, replaces text in a file or a folder, and shows Markdown as a page with its pictures. It has tabs, settings, and a dark and a light theme. Update this file when a decision changes or a command starts working. Don't document commands that haven't been run.
 
 ## Commands
 
@@ -21,12 +21,16 @@ blood build bloodpanel.bench.main -o /tmp/bloodpanel-bench && /tmp/bloodpanel-be
 - `data.blood` (no I/O): finding rows in CSV, TSV, JSONL and JSON, moving around tables and records, and laying a record out as a page. `parquet.blood`: our own Parquet reader. `problems.blood`: format errors, and the strip that shows them.
 - `find.blood` (no I/O): finding and replacing text in one file, regexes, and `--goto`. `search.blood` (no I/O): the view that searches the folder and replaces in it. `seek.blood`: the thread that does it.
 - `view.blood` draws the title strip, text and diff and takes raw input. `list.blood` draws the file list, and `table.blood` tables.
-- `looks.blood`: both themes' colors, and the buttons and icons everything shares. `page.blood`: Markdown as a page.
+- `looks.blood`: both themes' colors, and the buttons and icons everything shares. `page.blood`: Markdown as a page. `picture.blood`: the pictures on it.
+- `tabs.blood` (no I/O): the tabs. `settings.blood` (no I/O): the settings popup.
 - `disk.blood`: loading, saving, listing folders and the clipboard. `git.blood`: `HEAD`, changed files and the folder watcher. `main.blood`: startup and the window. `bench.blood`: timings.
 - macOS keeps the top 32 points of the window for dragging it, so nothing there can be clicked. That strip (`TITLE_H`) only holds the title, and every button goes below it.
 - The file list has two tabs, Files and Changes. Changes groups what Git reports, and opening a file from it shows the text with its diff.
-- The theme follows macOS until someone uses the button under the file list. That choice is saved in `~/Library/Application Support/BloodPanel/settings.json`. Set `HOME` to another folder when testing, so the owner's settings stay as they are.
+- Settings (Cmd+, or the button under the file list) holds the theme, which follows macOS unless someone chooses one, and whether pages show pictures from the web. Both are saved in `~/Library/Application Support/BloodPanel/settings.json`. Set `HOME` to another folder when testing, so the owner's settings stay as they are.
 - Loading the icons (SF Symbols) takes about 35 ms, so the first frame leaves room for them and the second draws them (`App.icons`).
+- `App.tabs` holds paths, and `App.files` what's open. Looking at a file puts it in one shared tab, in italics (`App.preview`), which the next file takes over. A second click or an edit keeps it. A file whose shared tab was taken over stays in `App.files` with its place, and closing a tab lets go of the file.
+- `App.at` is `NO_FILE` when no file is open, so check it before using it. Closing something with unsaved edits asks first (`Closing`).
+- Cmd+W closes the tab, or the window when no file is open, which is why the window is `tabbed`. Cmd+Shift+T opens the last closed one, and Ctrl+Tab, Cmd+Shift+[ and ], Cmd+Option+Left and Right, and Cmd+1 to 9 go to another.
 - Rows and lines differ while a diff shows, because removed lines take up rows. Convert with `row_of`, `place_of` and `Editor.line_at`.
 - Git status takes 0.1-0.2 s on 8,000 files, so `follow` runs it on its own thread, sends a `Fresh` and wakes the window.
 - The `git` package reads files up to 64 MB unless told otherwise. `head_text` raises that to 512 MB. `git.status` can't be told, and fails for the whole folder when a bigger tracked file has been touched, so `look` then falls back to `look_closely`.
@@ -38,7 +42,11 @@ blood build bloodpanel.bench.main -o /tmp/bloodpanel-bench && /tmp/bloodpanel-be
 - YAML, TOML and XML are only checked (`Source.Checked`), with the official packages, and always show as text. Each reports its first error. Templates (`{{ }}`, `{% %}`) aren't checked, and a YAML `]` or quoted line that isn't indented far enough isn't an error, because most software accepts it. Compared with Ruby's Psych, Python's `tomllib` and expat on about 7,690 files from Homebrew and Blood's source, there were no false errors. The slowest took under 1 ms.
 - Files that can show in more than one way have a Text, Table and Record switch in the top right corner (`draw_toggles`), and Cmd+Shift+V. Everything opens as its table or records when it can. Cmd+Shift+M, or Hide, turns the strip and marks for problems off and on.
 - `.md` and `.markdown` files open as a page, up to 4 MB (`PAPER_BYTES`). Larger ones open as text, with the same switch. From Changes, a folder search or `--goto`, they open as text. The page is a locked `Editor` in `Data.page`, and `Paper.spots` ties places on it to places in the file, so switching keeps the place.
-- The page is parsed by the official `md` package. Images only show their description, bold italic shows as bold, and HTML tags other than the common ones are left out.
+- The page is parsed by the official `md` package. Bold italic shows as bold, and HTML tags other than the common ones are left out.
+- A second BloodPanel process reads each picture (`--picture`, only for itself), because one that crashed this process would lose unsaved edits. Six run at once. A picture's description shows until it's here, and when it can't be shown. Text stays where it was when a picture arrives above it.
+- The `image` package reads PNG, JPEG, GIF, WebP and BMP. macOS's `sips` turns SVG, HEIC and the rest into PNG. Only the first frame of a GIF shows.
+- Pictures from the web always come over HTTPS, with the system's `curl`, because Blood's own HTTPS says it isn't ready for production. Pictures are at most 32 MB.
+- `App.todo` is `LookAround` once a second, which also fetches pictures again when their file changed.
 - Laying out a page needs the window to measure text, so `App.ready_page` does it after `App.ready`.
 - Links on a page open headings, other files, and `http`, `https` and `mailto` in their own app. Any other kind is refused, because the file may come from anywhere. Back is Cmd+[.
 - Drawing does no I/O. `App.ready` runs after every message and fetches the rows and columns about to show, which is why `App` knows the window's size. Anything that calls `App.on` without `App.perform`, such as `bench.blood`, has to call both.

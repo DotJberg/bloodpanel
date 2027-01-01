@@ -3,14 +3,17 @@ namespace bloodpanel
 
 pub fn main() -> u8 {
     provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, ui.WindowHost, Waker, ui.desktop.DesktopSys, ui.desktop.Host.Live } {
-        let .Some(w) = wanted(std.os.args()) else {
+        let asked = std.os.args()
+        // Only for this program itself, see `picture.blood`.
+        if asked.len() == 4 && asked[0] == "--picture" { return if develop(asked[1], (std.text.parse_u64(asked[2]) ?? 0).to_f32(), asked[3]) is .Ok(_) { 0 } else { 1 } }
+        let .Some(w) = wanted(asked) else {
             std.sys.Stdio.eprintln("usage: bloodpanel [FILE_OR_FOLDER] [--goto FILE[:LINE[:COLUMN]]] [--screenshot OUT.png]")
             return 2
         }
         match open_wanted(w) {
             .Ok(app) => {
                 let a = move app
-                if std.sys.Env.var_non_empty("HOME") is .Some(home) { a.read_theme(home) }
+                if std.sys.Env.var_non_empty("HOME") is .Some(home) { a.read_settings(home) }
                 if w.shot != "" { screenshot(move a, w.shot) } else { run(move a) }
             }
             .Err(why) => { std.sys.Stdio.eprintln("bloodpanel: $why"); 1 }
@@ -47,6 +50,7 @@ fn open_wanted(w: Wanted) -> Result<App, str> needs { std.sys.Fs } {
     // The same name the file list would use for it.
     let full = if a.root == "" { path.clone() } else { std.sys.Fs.resolve(path) ?? path.clone() }
     a.show(full, false, room, to)
+    a.preview = ""
     .Ok(move a)
 }
 
@@ -58,7 +62,7 @@ fn shell(a: App, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
     }
     let wide = a.root != ""
     sh.window_with(ui.app.MAIN, title, ui.app.WindowSpec {
-        kind: .Standard { initial_size: ui.Size { w: if wide { 1280.0 } else { 1000.0 }, h: if wide { 800.0 } else { 720.0 } } }
+        kind: .Standard { initial_size: ui.Size { w: if wide { 1280.0 } else { 1000.0 }, h: if wide { 800.0 } else { 720.0 } }, tabbed: true }
         theme: a.hues().theme
     })
     sh.on_close(.CloseAsked)
@@ -74,7 +78,7 @@ fn turn(mut r: ui.app.Runner<ui.app.Main, Msg>, mut a: App) -> bool needs { ui.W
         { mut a, move msg, mut cmds => a.on(move msg, mut cmds); a.perform(mut cmds, host) })
 }
 
-fn run(move app: App) -> u8 needs { ui.desktop.Host, ui.WindowHost, std.sys.Fs, std.sys.Clock, std.os.Libc, std.tasks.Tasks, Waker } {
+fn run(move app: App) -> u8 needs { ui.desktop.Host, ui.WindowHost, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process, std.os.Libc, std.tasks.Tasks, Waker } {
     let a = move app
     a.ready()
     let r = ui.app.Runner.open<ui.app.Main, Msg>()
@@ -99,7 +103,16 @@ fn run(move app: App) -> u8 needs { ui.desktop.Host, ui.WindowHost, std.sys.Fs, 
     defer std.sync.Sink.release(move answer)
     let asks: std.sync.Channel<Ask> = std.sync.Channel.unbounded()
     defer std.sync.Channel.release(move asks)
+    let temp = std.sys.temp_dir_for(std.path.host_flavor())
+    let painted: std.sync.Channel<Painted> = std.sync.Channel.unbounded()
+    defer std.sync.Channel.release(move painted)
+    let easel = painted.sink()
+    defer std.sync.Sink.release(move easel)
+    let orders: std.sync.Channel<Order> = std.sync.Channel.unbounded()
+    defer std.sync.Channel.release(move orders)
     scope {
+        // Pages can have dozens of badges, and each one is its own download.
+        let painter = fork { let _ = std.tasks.run_workers<()>(PAINTERS) { _ => paint(host, temp, orders, easel) } }
         let seeker = fork { seek(root, host, asks, answer) }
         let watcher = fork { if root != "" { follow(root, host, out) } }
         while turn(mut r, mut a) {
@@ -108,6 +121,13 @@ fn run(move app: App) -> u8 needs { ui.desktop.Host, ui.WindowHost, std.sys.Fs, 
             }
             while answers.try_recv() is .Ok(news) {
                 let _ = r.send(mut a, ui.app.MAIN, .Answer(news)) { mut a, move msg, mut cmds => a.on(move msg, mut cmds); a.perform(mut cmds, host) }
+            }
+            for order in std.mem.take(mut a.orders) { let _ = orders.send(order.clone()) }
+            while painted.try_recv() is .Ok(new) {
+                let picture = Picture { w: new.w, h: new.h }
+                let old = if a.pictures.get_view(new.from) is .Some(p) { picture.stamp = p.stamp; p.image } else { ui.ImageId.none() }
+                let _ = r.with_window(ui.app.MAIN) { mut w => if new.wide > 0 { picture.image = w.replace_image(old, new.pixels, new.wide, new.tall) } else { w.release_image(old) } }
+                let _ = r.send(mut a, ui.app.MAIN, .Pictured { from: new.from.clone(), picture }) { mut a, move msg, mut cmds => a.on(move msg, mut cmds); a.perform(mut cmds, host) }
             }
             if a.saving is .Some(_) {
                 let _ = r.send(mut a, ui.app.MAIN, .SaveMore) { mut a, move msg, mut cmds => a.on(move msg, mut cmds); a.perform(mut cmds, host) }
@@ -134,17 +154,21 @@ fn run(move app: App) -> u8 needs { ui.desktop.Host, ui.WindowHost, std.sys.Fs, 
                 }
             }
         }
-        // The watcher can be asleep for up to a minute, and neither thread has anything to clean up.
+        // The watcher can be asleep for up to a minute, and none of the threads has anything to clean up.
         r.close()
         std.os.exit(0)
         std.tasks.Task.join_ok(move watcher)
         std.tasks.Task.join_ok(move seeker)
+        std.tasks.Task.join_ok(move painter)
     }
     0
 }
 
+/// How many pictures are fetched at once.
+const PAINTERS: u64 = 6
+
 /// Renders one frame offscreen, to check the drawing without opening a window.
-fn screenshot(move app: App, path: str) -> u8 needs { ui.WindowHost, std.sys.Fs } {
+fn screenshot(move app: App, path: str) -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Env, std.sys.Process } {
     if app.root != "" { let news = look(app.root); app.refresh(move news) }
     let (w, h) = if app.root != "" { (1280.0f32, 800.0f32) } else { (1000.0f32, 720.0f32) }
     app.ready()
@@ -152,6 +176,13 @@ fn screenshot(move app: App, path: str) -> u8 needs { ui.WindowHost, std.sys.Fs 
     defer sh.close()
     if !sh.is_open() { return 2 }
     let _ = sh.font(FACE_SLANT, ITALICS, 0)
+    app.ready_page(sh.host_handle())
+    for order in std.mem.take(mut app.orders) {
+        let new = picture_of(order, std.sys.temp_dir_for(std.path.host_flavor()))
+        app.pictures.insert(new.from.clone(), Picture { w: new.w, h: new.h, image: if new.wide > 0 { sh.upload_image(new.pixels, new.wide, new.tall) } else { ui.ImageId.none() } })
+        app.pictures_rev += 1
+    }
+    app.ready()
     app.ready_page(sh.host_handle())
     app.icons = true
     let scene = ui.Scene.open<Msg>(256, w, h)

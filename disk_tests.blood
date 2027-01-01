@@ -115,10 +115,10 @@ test "read-only and non-text files are left alone" {
     provide { std.sys.Host, std.os.Libc } {
         with_file("text", 0o444) { path =>
             let s = edited(path)
-            s.closing = true
+            s.closing = .Window
             s.save()
             assert s.bar is .Note(_)
-            assert !s.closing
+            assert s.closing == .Nothing
             assert s.buf.dirty()
             assert read(path) == "text"
         }?

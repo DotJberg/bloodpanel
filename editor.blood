@@ -10,6 +10,8 @@ pub enum Bar {
     Note(str)
     /// Closing with unsaved edits.
     Closing
+    /// The same, when only its tab closes.
+    ClosingTab
     /// The file changed on disk while there are unsaved edits here.
     Changed
 }
@@ -24,8 +26,9 @@ pub enum Todo {
     Swap
     SaveAll(bool)
     SaveMore
-    SaveTheme
-    CheckTheme
+    SaveSettings
+    /// See whether the Mac's theme or a picture on the page changed.
+    LookAround
     /// Read the folders shown in the file list again.
     List
     Copy(str)
@@ -57,8 +60,8 @@ pub struct Editor {
     pub composing: str = ""
     pub bar: Bar = .None
     pub todo: Option<Todo> = .None
-    /// Close the window once the save in progress succeeds.
-    pub closing: bool = false
+    /// What to close once the save in progress succeeds.
+    pub closing: Closing = .Nothing
     /// The user chose to close without saving this file.
     pub let_go: bool = false
     /// The file as of Git's `HEAD`, when it's there, and the commit that came from.
@@ -82,6 +85,9 @@ pub struct Editor {
     /// Parts of the text that copying leaves out.
     pub soft: Vec<(u64, u64)> = []
 }
+
+@derive(Copy, Eq)
+pub enum Closing { Nothing, Tab, Window }
 
 /// Which side of a conflict to keep.
 @derive(Copy)
@@ -121,8 +127,25 @@ pub enum Msg {
     ScrollList { dy: f32, h: f32 }
     ToggleList
     ShowSide(Side)
-    /// Light, dark, or the same as the Mac.
-    NextTheme
+    /// Opens the settings, or closes them if they're open. `false` always closes them.
+    Settings(bool)
+    SetTheme(Theme)
+    SetWebImages(bool)
+    /// A click on a tab, and on its cross.
+    Tab(str)
+    TabClose(str)
+    /// Closes the tab on screen, or the window when there are none.
+    TabCloseHere
+    /// Closes the tab without saving.
+    TabDiscard
+    SaveTab
+    TabStep(bool)
+    /// From 1. 9 is the last one.
+    TabNumber(u64)
+    TabReopen
+    TabScroll(bool)
+    /// A picture for a page is here, or can't be shown.
+    Pictured { from: str, picture: Picture }
     /// Goes to the file list, or back to the text.
     FocusList
     ListFocus(bool)
@@ -594,7 +617,7 @@ fn Editor.key(mut s: Editor, key: ui.KeyIn, mods: ui.Mods, geo: Geo) {
         .Backspace => s.erase(if mods.cmd { s.buf.starts[line] } else if mods.opt { s.buf.word_left(at) } else { s.buf.left(at) })
         .Delete => s.erase(if mods.cmd { s.buf.line_end(line) } else if mods.opt { s.buf.word_right(at) } else { s.buf.right(at) })
         .Escape => {
-            if !(s.bar is .None) { s.bar = .None; s.closing = false } else if s.find.open { s.find_close() } else { s.move_to(at, false) }
+            if !(s.bar is .None) { s.bar = .None; s.closing = .Nothing } else if s.find.open { s.find_close() } else { s.move_to(at, false) }
         }
         .Up => { if mods.cmd { s.move_to(0, shift) } else { vertical = true; s.move_rows(-1, shift) } }
         .Down => { if mods.cmd { s.move_to(s.buf.len(), shift) } else { vertical = true; s.move_rows(1, shift) } }
@@ -661,10 +684,11 @@ pub fn Editor.on(mut s: Editor, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .Compose(text) => if !s.on_old { s.composing = text.clone() }
         .Tick => { s.check_format(); if s.bar is .None || s.bar is .Note(_) { s.todo = .Some(.CheckDisk) } }
-        .SaveAndClose => { s.closing = true; s.bar = .None; s.todo = .Some(.Save); cmds.focus(EDITOR()) }
+        .SaveTab => { s.closing = .Tab; s.bar = .None; s.todo = .Some(.Save); cmds.focus(EDITOR()) }
+        .SaveAndClose => { s.closing = .Window; s.bar = .None; s.todo = .Some(.Save); cmds.focus(EDITOR()) }
         .Reload => { s.bar = .None; s.todo = .Some(.Reload); cmds.focus(EDITOR()) }
         .KeepMine => { s.bar = .None; s.todo = .Some(.KeepMine); cmds.focus(EDITOR()) }
-        .Dismiss => { s.bar = .None; s.closing = false; cmds.focus(EDITOR()) }
+        .Dismiss => { s.bar = .None; s.closing = .Nothing; cmds.focus(EDITOR()) }
         .ToggleDiff(geo) => { s.toggle_diff(geo); cmds.focus(EDITOR()) }
         .NextChange { back, geo } => {
             s.next_change(back, geo)

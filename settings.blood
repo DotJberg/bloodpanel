@@ -1,0 +1,52 @@
+/// The popup with what people can choose.
+namespace bloodpanel
+
+const SETTINGS_W: f32 = 320.0
+
+/// Handles the popup's messages. False when it's something else.
+fn App.settings_on(mut a: App, msg: Msg, mut cmds: ui.Cmds<Msg>) -> bool {
+    match msg {
+        .Settings(on) => {
+            a.choosing = on && !a.choosing
+            if !a.choosing { cmds.focus(a.main_id()) }
+        }
+        .SetTheme(theme) => { a.theme = theme; a.todo = .Some(.SaveSettings) }
+        .SetWebImages(on) => { a.web_images = on; a.todo = .Some(.SaveSettings) }
+        _ => return false
+    }
+    true
+}
+
+/// Just above its button, in the corner under the file list.
+fn draw_settings(a: App, mut v: ui.View<Msg>, hue: Hues) {
+    let cover = v.style(ui.Style { overlay: true, blocks_input: true })
+    v.stack("settings", ui.Box { h: .Fill, style: cover }) { mut v =>
+        v.key(.Escape, ui.Mods {}, .Settings(false))
+        v.key(.Char { ch: ',' }, ui.Mods { cmd: true }, .Settings(false))
+        v.rect("outside", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }) })
+        v.on_click(.Settings(false))
+        v.decorative()
+        v.col("place", ui.Box { h: .Fill, justify: .End, pad: ui.Insets { left: SIDE_PAD, bottom: LIST_FOOT, specified: true } }) { mut v =>
+            let look = v.style(ui.Style {
+                overlay: true, blocks_input: true, bg: .Some(rgb(hue.side)), border_w: 1.0, border: .Some(rgb(hue.edge)), radius: 10.0
+                pad: ui.Insets.all(16.0), shadow_blur: 24.0, shadow_dy: 8.0, shadow_alpha: 0.3
+            })
+            v.col("panel", ui.Box { w: .Fixed(SETTINGS_W), gap: 8.0, style: look }) { mut v =>
+                v.describe_dialog()
+                let head = v.style(ui.Style { color: .Some(rgb(hue.text)), font: ui.Font.sized(14.0, ui.FACE_SEMIBOLD) })
+                let name = v.style(ui.Style { color: .Some(rgb(hue.text)), font: ui.Font.sized(12.5, ui.FACE_MEDIUM) })
+                let more = v.style(ui.Style { color: .Some(rgb(hue.soft)), font: ui.Font.sized(11.5, ui.FACE_REGULAR) })
+                let wide = SETTINGS_W - 32.0
+                v.text("title", "Settings", head)
+                v.spacer("a", .Fill, .Fixed(2.0))
+                v.text("theme_name", "Theme", name)
+                let themes: Vec<Theme> = [.System, .Light, .Dark]
+                choices(mut v, hue, "theme", ["System", "Light", "Dark"], match a.theme { .System => 0, .Light => 1, .Dark => 2 }, wide) { i => .SetTheme(themes[i]) }
+                v.spacer("b", .Fill, .Fixed(4.0))
+                v.text("web_name", "Pictures from the web in Markdown", name)
+                choices(mut v, hue, "web", ["Show", "Hide"], if a.web_images { 0 } else { 1 }, wide) { i => .SetWebImages(i == 0) }
+                v.text_box("web_more", "The site a picture comes from can tell that it was opened, the same as in a browser.", .Fill, .Hug, more)
+            }
+        }
+    }
+}

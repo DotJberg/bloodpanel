@@ -18,8 +18,8 @@ const SIDE_BY_SIDE_W: f32 = 900.0
 /// Bytes lexed past the right edge, so a token cut off by the window still gets its real color.
 const LEX_MARGIN: u64 = 4096
 
-pub fn EDITOR() -> ui.Id { ui.key("root").child("body").child("main").child("editor") }
-pub fn BAR() -> ui.Id { ui.key("root").child("body").child("main").child("bar") }
+pub fn EDITOR() -> ui.Id { ui.key("root").child("all").child("body").child("main").child("editor") }
+pub fn BAR() -> ui.Id { ui.key("root").child("all").child("body").child("main").child("bar") }
 
 pub fn mono() -> ui.Font { ui.Font.sized(FONT_PT, ui.FACE_MONO) }
 
@@ -29,8 +29,11 @@ fn number_w(most: u64, cw: f32) -> f32 { std.num.max("$most".len(), 3).to_f32() 
 @derive(Copy)
 pub struct Layout {
     pub geo: Geo
-    /// Where the pane starts, past the file list.
+    /// Where the pane starts, past the file list, and how wide it is.
     x: f32
+    pane: f32
+    /// Height of the tabs, when there are any.
+    tabs: f32
     header: f32
     /// Height of the bar that finds text, when it's open.
     find: f32
@@ -40,10 +43,11 @@ pub struct Layout {
 }
 
 pub fn layout(a: App, w: f32, tall: f32, cw: f32) -> Layout {
-    let h = std.num.max(tall - TITLE_H, 1.0)
+    let tabs = a.tabs_h()
+    let h = std.num.max(tall - TITLE_H - tabs, 1.0)
     let x = if a.list { std.num.clamp(a.list_w, LIST_MIN_W, std.num.max(w - MAIN_MIN_W, LIST_MIN_W)) } else { 0.0 }
     let pane = w - x
-    if a.search.open || a.at >= a.files.len() { return Layout { geo: Geo { w: pane, h, cw, wide: pane >= SIDE_BY_SIDE_W }, x, header: 0.0, find: 0.0, gutter: 0.0, old_w: 0.0 } }
+    if a.search.open || a.at >= a.files.len() { return Layout { geo: Geo { w: pane, h, cw, wide: pane >= SIDE_BY_SIDE_W }, x, pane, tabs, header: 0.0, find: 0.0, gutter: 0.0, old_w: 0.0 } }
     let s = a.files[a.at]
     let header = if a.root != "" || a.back.len() > 0 || !(s.base is .None) || !s.conflicts.is_empty() || s.data.has_views() || (s.data.hidden && s.data.problems.len() > 0) { HEADER_H } else { 0.0 }
     let bar = if s.bar is .None && !s.has_strip() { 0.0 } else { BAR_H }
@@ -56,7 +60,7 @@ pub fn layout(a: App, w: f32, tall: f32, cw: f32) -> Layout {
         .Record => PAD * 2.0
         .Page => 0.0
     }
-    Layout { geo: Geo { w: std.num.max(pane - old_w - gutter, 1.0), h: std.num.max(h - bar - header - find, LINE_H), cw, wide }, x, header, find, gutter, old_w }
+    Layout { geo: Geo { w: std.num.max(pane - old_w - gutter, 1.0), h: std.num.max(h - bar - header - find, LINE_H), cw, wide }, x, pane, tabs, header, find, gutter, old_w }
 }
 
 /// Where the caret is in the window, so input methods can put their own popup next to it.
@@ -65,7 +69,7 @@ pub fn caret_rect(a: App, w: f32, h: f32, cw: f32) -> ui.Rect {
     let at = layout(a, w, h, cw)
     let s = a.files[a.at]
     let line = s.buf.line_of(s.sel.caret)
-    let y = (row_of(s.gaps(at.geo), line).to_f64() * LINE_H.to_f64() - s.top).to_f32() + TITLE_H + at.header + at.find
+    let y = (row_of(s.gaps(at.geo), line).to_f64() * LINE_H.to_f64() - s.top).to_f32() + TITLE_H + at.tabs + at.header + at.find
     ui.Rect.new(
         at.x + at.old_w + at.gutter + s.buf.col_of(line, s.sel.caret).to_f32() * cw - s.left.to_f32(),
         std.num.clamp(y, 0.0, h), 2.0, LINE_H)
@@ -76,18 +80,22 @@ pub fn draw(a: App, mut v: ui.View<Msg>) {
     let cw = std.num.max(v.measure_text("0000000000", mono()) / 10.0, 1.0)
     let at = layout(a, v.width(), v.height(), cw)
     let back = v.style(ui.Style { bg: .Some(rgb(hue.page)) })
-    v.col("root", ui.Box { h: .Fill, style: back }) { mut v =>
-        let look = v.style(ui.Style { bg: .Some(rgb(hue.side)) })
-        v.row("title", ui.Box { h: .Fixed(TITLE_H), align: .Center, style: look }) { mut v =>
-            let words = v.style(ui.Style { color: .Some(rgb(hue.soft)), font: ui.Font.aligned(12.0, ui.FACE_SEMIBOLD, .Center) })
-            let file = if a.at < a.files.len() { "${a.files[a.at].name}${if a.files[a.at].buf.dirty() { " \u{2014} edited" } else { "" }}" } else { "" }
-            v.text_box("name", if a.root == "" { move file } else { std.path.file_name(a.root) ?? a.root.clone() }, .Fill, .Hug, words)
+    v.stack("root", ui.Box { h: .Fill }) { mut v =>
+        v.col("all", ui.Box { h: .Fill, style: back }) { mut v =>
+            let look = v.style(ui.Style { bg: .Some(rgb(hue.side)) })
+            v.row("title", ui.Box { h: .Fixed(TITLE_H), align: .Center, style: look }) { mut v =>
+                let words = v.style(ui.Style { color: .Some(rgb(hue.soft)), font: ui.Font.aligned(12.0, ui.FACE_SEMIBOLD, .Center) })
+                let file = if a.at < a.files.len() { "${a.files[a.at].name}${if a.files[a.at].buf.dirty() { " \u{2014} edited" } else { "" }}" } else { "" }
+                v.text_box("name", if a.root == "" { move file } else { std.path.file_name(a.root) ?? a.root.clone() }, .Fill, .Hug, words)
+            }
+            v.row("body", ui.Box { h: .Fill }) { mut v =>
+                if a.list { draw_list(a, mut v, hue, at.geo, at.x) }
+                v.col("main", ui.Box { h: .Fill }) { mut v => draw_main(a, mut v, hue, at) }
+            }
         }
-        v.row("body", ui.Box { h: .Fill }) { mut v =>
-            if a.list { draw_list(a, mut v, hue, at.geo, at.x) }
-            v.col("main", ui.Box { h: .Fill }) { mut v => draw_main(a, mut v, hue, at) }
-        }
+        if a.choosing { draw_settings(a, mut v, hue) }
     }
+    if a.choosing { return }
     v.key(.Char { ch: 'b' }, ui.Mods { cmd: true }, .ToggleList)
     v.key(.Char { ch: 'e' }, ui.Mods { cmd: true, shift: true }, .FocusList)
     v.key(.Char { ch: 'p' }, ui.Mods { cmd: true }, .SearchOpen(.All))
@@ -101,12 +109,24 @@ pub fn draw(a: App, mut v: ui.View<Msg>) {
         v.key(.Char { ch: 'g' }, ui.Mods { cmd: true, shift: back }, .FindStep { back, geo: at.geo })
         v.key(.F { n: 3 }, ui.Mods { shift: back }, .FindStep { back, geo: at.geo })
     }
+    v.key(.Char { ch: ',' }, ui.Mods { cmd: true }, .Settings(true))
+    v.key(.Char { ch: 'w' }, ui.Mods { cmd: true }, .TabCloseHere)
+    v.key(.Char { ch: 't' }, ui.Mods { cmd: true, shift: true }, .TabReopen)
+    for back in [false, true] {
+        v.key(.Tab, ui.Mods { ctrl: true, shift: back }, .TabStep(back))
+        v.key(if back { .Left } else { .Right }, ui.Mods { cmd: true, opt: true }, .TabStep(back))
+        // Depending on the keyboard, Shift changes the character or it doesn't.
+        v.key(.Char { ch: if back { '[' } else { ']' } }, ui.Mods { cmd: true, shift: true }, .TabStep(back))
+        v.key(.Char { ch: if back { '{' } else { '}' } }, ui.Mods { cmd: true, shift: true }, .TabStep(back))
+    }
+    for n in 1..10 { v.key(.Char { ch: '0' + n.to_u32() }, ui.Mods { cmd: true }, .TabNumber(n)) }
     if a.back.len() > 0 { v.key(.Char { ch: '[' }, ui.Mods { cmd: true }, .Back(at.geo)) }
     // Saving works from a search box too.
     v.key(.Char { ch: 's' }, ui.Mods { cmd: true }, .Key { key: .Char { ch: 's' }, mods: ui.Mods { cmd: true }, geo: at.geo })
 }
 
 fn draw_main(a: App, mut v: ui.View<Msg>, hue: Hues, at: Layout) {
+    if at.tabs > 0.0 { draw_tabs(a, mut v, hue, at.pane) }
     if a.search.open { draw_search(a, mut v, hue, at.geo); return }
     if a.at >= a.files.len() {
         v.row("header", ui.Box { h: .Fixed(HEADER_H), align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: v.style(ui.Style { bg: .Some(rgb(hue.side)) }) }) { mut v => draw_list_button(a, mut v, hue) }
@@ -138,11 +158,16 @@ fn draw_path(mut v: ui.View<Msg>, hue: Hues, path: str, color: u32, dir_color: u
     let dir: str = std.path.parent(path) ?? ""
     draw_icon(mut v, hue, name)
     v.text("name", name, v.style(ui.Style { color: .Some(rgb(color)) }))
-    // Painted, because a text node would wrap onto a second line.
-    v.col("dir", ui.Box { h: .Fixed(18.0), style: v.style(ui.Style { clip_children: true }) }) { mut v =>
-        if dir == "." || dir == "" { return }
-        let _ = v.paint_text(dir, ui.PaintText { at: ui.Rect.new(0.0, 1.0, 4000.0, 18.0), color: rgb(dir_color), font: ui.Font.sized(11.5, ui.FACE_REGULAR) })
-        v.describe(0, dir)
+    draw_line_of(mut v, "dir", if dir == "." { "" } else { move dir }, 11.5, dir_color)
+}
+
+/// Text that's cut off where there's no more room. It's painted, because a text node would wrap onto
+/// a second line.
+fn draw_line_of(mut v: ui.View<Msg>, key: str, text: str, size: f32, color: u32, face: u8 = ui.FACE_REGULAR) {
+    v.col(key, ui.Box { h: .Fixed(18.0), style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+        if text == "" { return }
+        let _ = v.paint_text(text, ui.PaintText { at: ui.Rect.new(0.0, 1.0, 4000.0, 18.0), color: rgb(color), font: ui.Font.sized(size, face) })
+        v.describe(0, text)
     }
 }
 
@@ -151,7 +176,8 @@ fn draw_header(a: App, s: Editor, mut v: ui.View<Msg>, hue: Hues, geo: Geo) {
     let look = v.style(ui.Style { bg: .Some(rgb(hue.side)), pad: ui.Insets.xy(8.0, 0.0), clip_children: true })
     v.row("header", ui.Box { h: .Fixed(HEADER_H), align: .Center, gap: 8.0, style: look }) { mut v =>
         draw_list_button(a, mut v, hue)
-        draw_path(mut v, hue, a.short(s.path), hue.text, hue.quiet)
+        // The tab already has the name.
+        if a.tabs_h() > 0.0 { draw_line_of(mut v, "path", a.short(s.path), 12.0, hue.soft) } else { draw_path(mut v, hue, a.short(s.path), hue.text, hue.quiet) }
         if s.data.view == .Table || s.data.view == .Record { draw_data_header(s, mut v, hue, geo); return }
         if s.conflicts.len() > 0 {
             let words = v.style(ui.Style { color: .Some(rgb(hue.warn)) })
@@ -331,7 +357,7 @@ fn draw_bar(s: Editor, unsaved: u64, mut v: ui.View<Msg>, hue: Hues) {
         let say = match s.bar {
             .None => ""
             .Note(text) => text.clone()
-            .Closing => "Save changes to ${s.name} before closing?"
+            .Closing | .ClosingTab => "Save changes to ${s.name} before closing?"
             .Changed => "${s.name} changed on disk, and you have unsaved edits."
         }
         v.text_box("say", say, .Fill, .Hug, words)
@@ -343,6 +369,11 @@ fn draw_bar(s: Editor, unsaved: u64, mut v: ui.View<Msg>, hue: Hues) {
                 button(mut v, hue, "discard", "Don't save", .Plain, .CloseAnyway)
                 if unsaved > 1 { button(mut v, hue, "all", "Save all ${grouped(unsaved)}", .Plain, .SaveAll(true)) }
                 button(mut v, hue, "save", "Save", .Main, .SaveAndClose)
+            }
+            .ClosingTab => {
+                button(mut v, hue, "cancel", "Cancel", .Plain, .Dismiss)
+                button(mut v, hue, "discard", "Don't save", .Plain, .TabDiscard)
+                button(mut v, hue, "save", "Save", .Main, .SaveTab)
             }
             .Changed => {
                 button(mut v, hue, "reload", "Load new version", .Plain, .Reload)

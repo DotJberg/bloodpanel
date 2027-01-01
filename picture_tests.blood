@@ -1,0 +1,90 @@
+namespace bloodpanel
+
+fn square(w: u32, h: u32) -> image.Image {
+    let pixels: Vec<u8> = []
+    for i in 0..w.to_u64() * h.to_u64() { pixels.push((i % 251).to_u8()); pixels.push(90); pixels.push(200); pixels.push(255) }
+    image.Image { w, h, pixels }
+}
+
+fn number(bytes: [u8], i: u64) -> u64 { bytes[i * 4].to_u64() | bytes[i * 4 + 1].to_u64() << 8 | bytes[i * 4 + 2].to_u64() << 16 }
+
+test "pictures are read and made to fit, and anything else is refused" {
+    provide { std.sys.Host, std.os.Libc } {
+        let temp = std.r#test.TempDir.with_prefix("bloodpanel")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let dir = temp.path()
+        let small = image.png_encode(square(40, 30))?
+        put("$dir/small.png", small)
+        put("$dir/big.png", image.png_encode(square(3040, 20))?)
+        put("$dir/cut.png", small[0..small.len() / 2])
+        put("$dir/words.png", "not a picture")
+        put("$dir/drawing.svg", "<svg xmlns='http://www.w3.org/2000/svg' width='60' height='20'><rect width='60' height='20' fill='red'/></svg>")
+        assert develop("$dir/small.png", 0.0, "$dir/out") is .Ok(_)
+        let out = std.sys.Fs.read("$dir/out")?
+        assert number(out, 0) == 40 && number(out, 1) == 30 && number(out, 2) == 40 && number(out, 3) == 30
+        assert out[16..out.len()] == square(40, 30).pixels[..]
+        assert develop("$dir/big.png", 0.0, "$dir/big") is .Ok(_)
+        let big = std.sys.Fs.read("$dir/big")?
+        assert number(big, 0) == 3040 && number(big, 2) == 1520 && number(big, 3) == 10 && big.len() == 16 + 1520 * 10 * 4
+        // Drawings are made twice as big as they show, for sharp screens.
+        assert develop("$dir/drawing.svg", 0.0, "$dir/drawn") is .Ok(_)
+        let drawn = std.sys.Fs.read("$dir/drawn")?
+        assert number(drawn, 0) == 60 && number(drawn, 1) == 20 && number(drawn, 2) == 120 && number(drawn, 3) == 40
+        for name in ["words.png", "gone.png", ""] { assert develop("$dir/$name", 0.0, "$dir/no") is .Err(_) }
+        assert develop("/dev/zero", 0.0, "$dir/no") is .Err(_)
+        assert stat_real("$dir/no") is .None
+    }
+}
+
+test "a picture's address leads to a file, or to the web over HTTPS" {
+    let a = App { root: "/p", files: [Editor.open("/p/docs/a.md", "")] }
+    assert a.picture_from("../img/my%20cat.png?raw=true#x") == .Some("/p/img/my cat.png")
+    assert a.picture_from("/img/cat.png") == .Some("/p/img/cat.png")
+    assert a.picture_from("HTTP://e.com/a.png?b=1") == .Some("https://e.com/a.png?b=1")
+    assert a.picture_from("//e.com/a.png") == .Some("https://e.com/a.png")
+    for other in ["", "data:image/png;base64,AAAA", "file:///etc/hosts", "ftp://e.com/a.png"] { assert a.picture_from(other) is .None }
+    a.web_images = false
+    assert a.picture_from("https://e.com/a.png") is .None && a.picture_from("cat.png") is .Some(_)
+}
+
+test "pictures take the size the page says, go in the middle, and have one for each theme" {
+    provide { ui.WindowHost } {
+        let source = "<p align=\"center\">\n<picture>\n<source media=\"(prefers-color-scheme: dark)\" srcset=\"dark.png 2x\">\n<img src=\"light.png\" alt=\"Logo\" width=\"100\">\n</picture>\n</p>\n\n![wide](wide.png)\n\n<img src=\"half.png\" width=\"50%\">\n"
+        let s = page_with(source, 600.0)
+        let shots = s.data.paper.shots
+        assert shots.len() == 3 && shots[0].light == "light.png" && shots[0].dark == "dark.png"
+        assert shots[1].light == "wide.png" && shots[1].dark == "wide.png"
+        assert lines_of(s)[0] == "Image: Logo"
+        s.data.paper.fits = [Fit { w: 400.0, h: 200.0 }, Fit { w: 4000.0, h: 1000.0 }, Fit { w: 10.0, h: 10.0 }]
+        s.data.paper.moved = true
+        s.lay_page(mut Ruler {}, Geo { w: 600.0, h: 400.0, cw: 8.0 })
+        let found: Vec<Bit> = []
+        for b in s.data.paper.bits { if b.high > 0.0 { found.push(b) } }
+        assert found.len() == 3
+        assert found[0].w == 100.0 && found[0].high == 50.0
+        let room = found[1].w
+        assert room < 600.0 && std.f32.abs(found[1].high * 4.0 - room) < 0.1
+        assert std.f32.abs(found[2].w - room / 2.0) < 0.1
+        assert std.f32.abs(found[0].x - found[1].x - (room - 100.0) / 2.0) < 0.1
+    }
+}
+
+/// The first words that show, and how far down they are.
+fn top_line(s: Editor) -> (u64, f64) {
+    let band = s.data.paper.bands[s.data.paper.band_at(s.data.page[0].top)]
+    (s.data.paper.bits[band.first].from, band.y - s.data.page[0].top)
+}
+
+test "a picture that turns up further up leaves the words where they were" {
+    provide { ui.WindowHost } {
+        let geo = Geo { w: 600.0, h: 400.0, cw: 8.0 }
+        let s = page_with("![a](a.png)\n\n${std.text.repeat("some words\n\n", 80)}", geo.w)
+        s.data.page[0].top = 1000.0
+        let before = top_line(s)
+        s.data.paper.fits = [Fit { w: 300.0, h: 700.0 }]
+        s.data.paper.moved = true
+        s.lay_page(mut Ruler {}, geo)
+        assert s.data.page[0].top > 1500.0
+        assert top_line(s) == before
+    }
+}

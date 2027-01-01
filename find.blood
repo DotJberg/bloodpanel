@@ -736,14 +736,14 @@ fn Editor.find_again(mut s: Editor, geo: Geo) {
 
 pub const FIND_H: f32 = 44.0
 
-pub fn REPLACE() -> ui.Id { ui.key("root").child("body").child("main").child("replace").child("query") }
+pub fn REPLACE() -> ui.Id { ui.key("root").child("all").child("body").child("main").child("replace").child("query") }
 
 /// Height of the bar, with its second row when that shows.
 pub fn Editor.find_h(s: Editor) -> f32 {
     if !s.find.open { 0.0 } else if s.find.replace && s.data.view == .Text { FIND_H * 2.0 } else { FIND_H }
 }
 
-pub fn FIND() -> ui.Id { ui.key("root").child("body").child("main").child("find").child("query") }
+pub fn FIND() -> ui.Id { ui.key("root").child("all").child("body").child("main").child("find").child("query") }
 
 pub fn draw_find(s: Editor, mut v: ui.View<Msg>, hue: Hues, geo: Geo) {
     let look = v.style(ui.Style { bg: .Some(rgb(hue.bar)), pad: ui.Insets.xy(PAD, 0.0), clip_children: true })

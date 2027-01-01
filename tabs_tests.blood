@@ -1,0 +1,158 @@
+namespace bloodpanel
+
+fn act(mut a: App, move msg: Msg) needs { ui.WindowHost, std.sys.Fs, std.os.Libc } {
+    let cmds = ui.Cmds.new<Msg>()
+    a.on(move msg, mut cmds)
+    a.perform(mut cmds, 0)
+}
+
+/// The tabs in order: `[ ]` around the one on screen, `?` after the shared one, `*` after unsaved ones.
+fn strip(a: App) -> str {
+    let out = ""
+    for i in 0..a.tabs.len() {
+        let name = "${a.tab_name(i)}${if a.tabs[i] == a.preview { "?" } else { "" }}${if a.file_at(a.tabs[i]) is .Some(f) && a.files[f].buf.dirty() { "*" } else { "" }}"
+        if i > 0 { out.push(" ") }
+        out.push(if a.tab_here() == .Some(i) { "[$name]" } else { name })
+    }
+    out
+}
+
+/// Chooses a file in the list.
+fn choose(mut a: App, path: str) needs { ui.WindowHost, std.sys.Fs, std.os.Libc } { act(mut a, .Open { path: path.clone(), diff: false, geo: TAB_GEO }) }
+
+fn click(x: f32, y: f32) -> Vec<ui.Input> { [.Down { x, y }, .Up { x, y }] }
+
+fn with_folder(body: |str| -> ()) needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
+    let temp = std.r#test.TempDir.with_prefix("bloodpanel")?
+    defer std.r#test.TempDir.close_quiet(move temp)
+    let dir = std.sys.Fs.resolve(temp.path())?
+    std.sys.Fs.make_dir_all("$dir/sub")?
+    for name in ["a.txt", "b.txt", "c.txt", "d.txt", "sub/a.txt"] { put("$dir/$name", "text of $name\n") }
+    body(dir)
+}
+
+const TAB_GEO: Geo = Geo { w: 700.0, h: 400.0, cw: 8.0 }
+
+test "looking at files shares one tab, until one is chosen again or edited" {
+    provide { std.sys.Host, std.os.Libc, ui.WindowHost } {
+        with_folder { dir =>
+            let assert .Ok(a) = open_any(dir)
+            assert strip(a) == "" && a.tabs_h() == 0.0
+            choose(mut a, "$dir/a.txt")
+            assert strip(a) == "[a.txt?]" && a.tabs_h() > 0.0
+            choose(mut a, "$dir/b.txt")
+            assert strip(a) == "[b.txt?]"
+            choose(mut a, "$dir/b.txt")
+            choose(mut a, "$dir/c.txt")
+            assert strip(a) == "b.txt [c.txt?]"
+            act(mut a, .Type { text: "x", geo: TAB_GEO })
+            choose(mut a, "$dir/d.txt")
+            assert strip(a) == "b.txt c.txt* [d.txt?]"
+            // A new tab goes beside the one on screen.
+            act(mut a, .Tab("$dir/b.txt"))
+            act(mut a, .Tab("$dir/d.txt"))
+            act(mut a, .Tab("$dir/d.txt"))
+            act(mut a, .Tab("$dir/b.txt"))
+            choose(mut a, "$dir/sub/a.txt")
+            assert strip(a) == "b.txt [a.txt?] c.txt* d.txt"
+            choose(mut a, "$dir/sub/a.txt")
+            choose(mut a, "$dir/a.txt")
+            assert strip(a) == "b.txt a.txt \u{2014} sub [a.txt?] c.txt* d.txt"
+            act(mut a, .TabStep(false))
+            assert strip(a).contains("[c.txt*]")
+            act(mut a, .TabNumber(9))
+            assert strip(a).contains("[d.txt]")
+            act(mut a, .TabStep(false))
+            assert strip(a).contains("[b.txt]")
+            act(mut a, .TabStep(true))
+            assert strip(a).contains("[d.txt]")
+        }?
+    }
+}
+
+test "closing a tab asks about unsaved edits, and a closed one can come back" {
+    provide { std.sys.Host, std.os.Libc, ui.WindowHost } {
+        with_folder { dir =>
+            let assert .Ok(a) = open_any(dir)
+            for name in ["a.txt", "b.txt", "c.txt"] { for _ in 0..2 { choose(mut a, "$dir/$name") } }
+            act(mut a, .TabClose("$dir/a.txt"))
+            assert strip(a) == "b.txt [c.txt]" && a.files.len() == 2
+            act(mut a, .Type { text: "x", geo: TAB_GEO })
+            act(mut a, .TabCloseHere)
+            assert strip(a) == "b.txt [c.txt*]" && a.files[a.at].bar is .ClosingTab
+            act(mut a, .SaveTab)
+            assert strip(a) == "[b.txt]" && read("$dir/c.txt") == "xtext of c.txt\n"
+            act(mut a, .Type { text: "y", geo: TAB_GEO })
+            act(mut a, .TabClose("$dir/b.txt"))
+            act(mut a, .TabDiscard)
+            assert strip(a) == "" && a.at == NO_FILE && read("$dir/b.txt") == "text of b.txt\n"
+            act(mut a, .TabReopen)
+            assert strip(a) == "[b.txt?]" && !a.files[a.at].buf.dirty()
+            // A file that changed on disk isn't saved over, and its tab stays.
+            act(mut a, .Type { text: "z", geo: TAB_GEO })
+            act(mut a, .TabCloseHere)
+            put("$dir/b.txt", "somebody else wrote this\n")
+            act(mut a, .SaveTab)
+            assert strip(a) == "[b.txt*]" && a.files[a.at].bar is .Changed && read("$dir/b.txt") == "somebody else wrote this\n"
+        }?
+    }
+}
+
+test "whatever happens to the tabs, they match the files and no edit gets lost" (seed: u64, mut random: std.Tape) {
+    provide { std.sys.Host, std.os.Libc, ui.WindowHost } {
+        with_folder { dir =>
+            let assert .Ok(a) = open_any(dir)
+            a.w = 700.0
+            let names: Vec<str> = ["a.txt", "b.txt", "c.txt", "d.txt", "sub/a.txt", "gone.txt"]
+            for _ in 0..60 {
+                let path = "$dir/${names[random.pick(names.len())]}"
+                let before: Vec<str> = []
+                for f in a.files { if f.buf.dirty() { before.push(f.path.clone()) } }
+                let here = if a.at < a.files.len() { a.files[a.at].path.clone() } else { "" }
+                let what = random.pick(12)
+                let may_end = what == 5 || what == 6
+                match what {
+                    0 | 1 | 2 => act(mut a, .Open { path, diff: random.pick(2) == 0, geo: TAB_GEO })
+                    3 => act(mut a, .TabClose(path))
+                    4 => act(mut a, .TabCloseHere)
+                    5 => if here != "" && a.files[a.at].bar is .ClosingTab { act(mut a, .TabDiscard) }
+                    6 => if here != "" && a.files[a.at].bar is .ClosingTab { act(mut a, .SaveTab) }
+                    7 => act(mut a, .Tab(path))
+                    8 => act(mut a, .TabStep(random.pick(2) == 0))
+                    9 => act(mut a, .TabReopen)
+                    10 => act(mut a, .TabScroll(random.pick(2) == 0))
+                    _ => act(mut a, .Type { text: "e", geo: TAB_GEO })
+                }
+                for i in 0..a.tabs.len() {
+                    assert a.tab_at(a.tabs[i]) == .Some(i)
+                    assert a.file_at(a.tabs[i]) is .Some(_)
+                }
+                assert a.preview == "" || a.tab_at(a.preview) is .Some(_)
+                assert if a.tabs.is_empty() { a.at == NO_FILE } else { a.tab_here() is .Some(_) }
+                for was in before {
+                    if may_end && was == here { continue }
+                    assert a.file_at(was) is .Some(i) && a.files[i].buf.dirty() && a.tab_at(was) is .Some(_)
+                }
+                // Another file on screen brings its tab into sight.
+                if a.tab_here() is .Some(i) && a.tabs[i] != here {
+                    let (first, end, _, _) = a.tabs_seen(layout(a, a.w, a.h, a.cw).pane)
+                    assert i >= first && i < end
+                }
+            }
+        }?
+    }
+}
+
+test "the settings open from their button, and close with Escape or a click beside them" {
+    let a = App { root: "/p", list: true, at: NO_FILE, icons: true, w: W, h: H }
+    feed_app(mut a, click(200.0, H - 18.0))
+    assert a.choosing
+    feed_app(mut a, click(W - 40.0, 100.0))
+    assert !a.choosing
+    feed_app(mut a, click(200.0, H - 18.0))
+    // A click on the panel itself leaves it open.
+    feed_app(mut a, click(100.0, H - LIST_FOOT - 8.0))
+    assert a.choosing
+    feed_app(mut a, [.Key { key: .Escape }])
+    assert !a.choosing
+}

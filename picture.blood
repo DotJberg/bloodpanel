@@ -1,0 +1,200 @@
+/// Pictures on a Markdown page. Each is fetched and read by a second BloodPanel process, because a
+/// broken picture that crashed this one would take unsaved edits with it.
+namespace bloodpanel
+
+/// Twice the width of a page, for sharp screens, and a limit on the height.
+const PICTURE_W: u32 = 1520
+const PICTURE_H: u32 = 8000
+/// The most to read or download for one picture.
+const PICTURE_BYTES: u64 = 33_554_432
+
+/// A picture by the address it came from. One that isn't here yet or can't be shown has no size.
+// ponytail: kept until the window closes, drop the ones no open page shows if memory becomes a problem
+@derive(Copy)
+pub struct Picture {
+    pub image: ui.ImageId = ui.ImageId.none()
+    pub w: f32 = 0.0
+    pub h: f32 = 0.0
+    /// The file it came from, to notice when that changes.
+    pub stamp: Option<Stamp> = .None
+}
+
+/// A picture to fetch: a path or a web address, and how wide the page wants it, or 0.
+pub struct Order { pub from: str, pub want: f32 }
+
+/// A picture as it comes back: its size in points, and its pixels. Empty when it can't be shown.
+pub struct Painted { pub from: str, pub w: f32 = 0.0, pub h: f32 = 0.0, pub wide: u64 = 0, pub tall: u64 = 0, pub pixels: Vec<u8> = [] }
+
+/// Fetches pictures for as long as the window is open. Several of these run side by side.
+fn paint(host: u64, temp: str, orders: std.sync.Channel<Order>, out: std.sync.Sink<Painted>) needs { std.sys.Fs, std.sys.Process, Waker } {
+    loop {
+        let got: Option<Order> = try orders.recv()
+        let .Some(order) = move got else { return }
+        if !(out.send(picture_of(order, temp)) is .Ok(_)) { return }
+        let _ = Waker.post_event(host, EV_WAKE, 0, 0, 0)
+    }
+}
+
+/// Has the second process make a picture, and reads what it left behind in the folder `temp`.
+fn picture_of(order: Order, temp: str) -> Painted needs { std.sys.Fs, std.sys.Process } {
+    let none = Painted { from: order.from.clone() }
+    let me: str = std.sys.Process.self_path() ?? return none
+    // A name nobody can guess, so nothing can be waiting there.
+    let (pid, seed) = std.sys.Fs.temp_seed("bloodpanel")
+    let path = "$temp/bloodpanel-$pid-$seed"
+    let cmd = std.sys.command(me)
+    for arg in ["--picture", order.from.clone(), "${order.want.to_u64()}", path.clone()] { std.sys.arg(mut cmd, arg) }
+    cmd.stdout = .Null
+    cmd.stderr = .Null
+    cmd.timeout_ns = 40_000_000_000
+    let ran: Option<std.sys.Output> = try std.sys.Process.run_status(cmd)
+    let read: Option<Vec<u8>> = if ran is .Some(done) && done.status is .Code { code: 0 } { try std.sys.Fs.read(path) } else { .None }
+    // Most of these were never made.
+    for end in ["", ".in", ".svg", ".png"] { (try std.sys.Fs.remove("$path$end")) is .Ok(_) }
+    let .Some(bytes) = read else { return none }
+    if bytes.len() < 16 { return none }
+    let n: Vec<u64> = []
+    for i in 0..4 { n.push(bytes[i * 4].to_u64() | bytes[i * 4 + 1].to_u64() << 8 | bytes[i * 4 + 2].to_u64() << 16 | bytes[i * 4 + 3].to_u64() << 24) }
+    bytes.drop_front(16)
+    if n[2] == 0 || n[3] == 0 || bytes.len() != n[2] * n[3] * 4 { return none }
+    Painted { from: order.from.clone(), w: n[0].to_f32(), h: n[1].to_f32(), wide: n[2], tall: n[3], pixels: move bytes }
+}
+
+/// What the second process does: writes a picture's size and its pixels to `out`.
+pub fn develop(from: str, want: f32, out: str) -> Result<(), str> needs { std.sys.Fs, std.sys.Process } {
+    let path = from.clone()
+    if from.starts_with("https://") {
+        path = "$out.in"
+        fetch(from, path)?
+    }
+    let .Some(st) = stat_real(path) else { return .Err("there's no file there") }
+    // Reading a pipe or a device could go on forever.
+    if !(st.kind is .File) || st.len > PICTURE_BYTES { return .Err("it isn't a file, or it's too big") }
+    let read: Option<Vec<u8>> = try std.sys.Fs.read(path)
+    let .Some(bytes) = read else { return .Err("it can't be read") }
+    let made: Option<image.Image> = try image.decode(bytes, image.Caps.default())
+    let size: Option<(f32, f32)> = .None
+    if made is .None {
+        let drawing = is_svg(bytes)
+        if drawing {
+            let .Ok(_) = try std.sys.Fs.write("$out.svg", bytes) else { return .Err("there's no room for it") }
+            path = "$out.svg"
+            size = size_of(path)
+        }
+        made = .Some(convert(path, "$out.png", size, want)?)
+    }
+    let .Some(pic) = move made else { return .Err("it can't be read") }
+    // ponytail: ignores the way a phone says a photo was held, turn it if people put those in Markdown
+    let (w, h) = size ?? (pic.w.to_f32(), pic.h.to_f32())
+    let fit = std.num.min(std.num.min(PICTURE_W.to_f32() / pic.w.to_f32(), PICTURE_H.to_f32() / pic.h.to_f32()), 1.0)
+    if fit < 1.0 {
+        let smaller: Option<image.Image> = try image.resample(pic, std.num.max((pic.w.to_f32() * fit).to_u32(), 1), std.num.max((pic.h.to_f32() * fit).to_u32(), 1), .Bilinear)
+        pic = (move smaller) ?? return .Err("it can't be made smaller")
+    }
+    let file: Vec<u8> = []
+    for n in [std.num.max(w, 1.0).to_u32(), std.num.max(h, 1.0).to_u32(), pic.w, pic.h] { for i in 0..4 { file.push((n >> (i.to_u32() * 8) & 255).to_u8()) } }
+    file.append_cloned(pic.pixels)
+    if (try std.sys.Fs.write(out, file)) is .Ok(_) { .Ok(()) } else { .Err("there's no room for it") }
+}
+
+/// Downloads with the curl that comes with the system, which uses the system's own certificates.
+/// Blood's own HTTPS is too new to trust. `-q` leaves the person's curl settings and logins out of it.
+fn fetch(from: str, to: str) -> Result<(), str> needs { std.sys.Process } {
+    let cmd = std.sys.command(if std.os.target() is .Windows { "curl.exe" } else { "/usr/bin/curl" })
+    for arg in ["-q", "-sSfLg", "--proto", "=https", "--max-redirs", "5", "--connect-timeout", "10", "--max-time", "30", "--max-filesize", "$PICTURE_BYTES", "-A", "BloodPanel", "-o", to.clone(), "--url", from.clone()] { std.sys.arg(mut cmd, arg) }
+    let ran: Option<std.sys.Output> = try std.sys.Process.run_status(cmd)
+    if ran is .Some(done) && done.status is .Code { code: 0 } { .Ok(()) } else { .Err("it can't be downloaded") }
+}
+
+fn is_svg(bytes: [u8]) -> bool { std.text.from_utf8_lossy(bytes[0..std.num.min(bytes.len, 4096)]).contains("<svg") }
+
+fn sips(args: [str]) -> Option<str> needs { std.sys.Process } {
+    let cmd = std.sys.command("/usr/bin/sips")
+    for arg in args { std.sys.arg(mut cmd, arg) }
+    let ran: Option<std.sys.Output> = try std.sys.Process.run_status(cmd)
+    if ran is .Some(done) && done.status is .Code { code: 0 } { .Some(done.stdout.clone()) } else { .None }
+}
+
+fn size_of(path: str) -> Option<(f32, f32)> needs { std.sys.Process } {
+    let said = sips(["-g", "pixelWidth", "-g", "pixelHeight", path.clone()]) ?? return .None
+    let out: Vec<f32> = []
+    for name in ["pixelWidth: ", "pixelHeight: "] {
+        let at = (said.find(name) ?? return .None) + name.len()
+        let n: f64 = std.num.parse_f64(said[at..line_end_in(said, at)].trim()) ?? return .None
+        out.push(n.to_f32())
+    }
+    if out[0] >= 1.0 && out[1] >= 1.0 { .Some((out[0], out[1])) } else { .None }
+}
+
+/// Drawings (SVG), and the kinds that the `image` package can't read, such as HEIC.
+// ponytail: only the Mac has `sips`, use the official `svg` package on Windows and Linux when they're supported
+fn convert(path: str, to: str, size: Option<(f32, f32)>, want: f32) -> Result<image.Image, str> needs { std.sys.Fs, std.sys.Process } {
+    let args: Vec<str> = ["-s", "format", "png"]
+    if size is .Some((w, h)) {
+        // A drawing is sharp at any size, so make it as big as it will show. The number is for its longest side.
+        let wide = std.num.min(std.num.max(w, want) * 2.0, PICTURE_W.to_f32())
+        args.push("-Z")
+        args.push("${std.num.clamp(std.num.max(wide, wide * h / w), 1.0, PICTURE_H.to_f32()).to_u64()}")
+    }
+    // A name that starts with a dash isn't an option.
+    args.push(if path.starts_with("-") { "./$path" } else { path.clone() })
+    args.push("--out")
+    args.push(to.clone())
+    if sips(args) is .None { return .Err("it isn't a picture") }
+    let read: Option<Vec<u8>> = try std.sys.Fs.read(to)
+    let .Some(bytes) = read else { return .Err("it isn't a picture") }
+    let made: Option<image.Image> = try image.decode(bytes, image.Caps.default())
+    if move made is .Some(pic) { .Ok(move pic) } else { .Err("it isn't a picture") }
+}
+
+/// Where a picture on a page comes from: a path, or an `https` address. Nothing when it can't be shown.
+fn App.picture_from(a: App, address: str) -> Option<str> {
+    let low = std.text.ascii_lower_str(address)
+    let web: Option<u64> = if low.starts_with("https://") { .Some(8) } else if low.starts_with("http://") { .Some(7) } else if low.starts_with("//") { .Some(2) } else { .None }
+    // Always over HTTPS, so nobody on the way can see or change it.
+    if web is .Some(n) { return if a.web_images { .Some("https://${address[n..address.len()]}") } else { .None } }
+    let name = unescape(address[0..address.find("#") ?? address.len()].clone())
+    name = name[0..name.find("?") ?? name.len()].clone()
+    if name == "" || name.contains(":") { return .None }
+    .Some(a.linked(name))
+}
+
+/// Finds the pictures for the page on screen, and orders the ones that haven't been fetched.
+fn App.find_pictures(mut a: App) needs { std.sys.Fs } {
+    let light = a.hues().page == LIGHT.page
+    let now = (a.pictures_rev, light, a.web_images)
+    if a.files[a.at].data.paper.found == .Some(now) { return }
+    let fits: Vec<Fit> = []
+    for i in 0..a.files[a.at].data.paper.shots.len() {
+        let shot = a.files[a.at].data.paper.shots[i]
+        let want = shot.w
+        let from = a.picture_from(if light { shot.light } else { shot.dark }) ?? ""
+        if from != "" && !a.pictures.contains(from) {
+            a.pictures.insert(from.clone(), Picture { stamp: if from.starts_with("https://") { .None } else { stamp_of(from) } })
+            a.orders.push(Order { from: from.clone(), want: std.num.max(want, 0.0) })
+        }
+        fits.push(if a.pictures.get_view(from) is .Some(p) { Fit { w: p.w, h: p.h, image: p.image } } else { Fit {} })
+    }
+    let same = fits == a.files[a.at].data.paper.fits
+    a.files[a.at].data.paper.fits = move fits
+    a.files[a.at].data.paper.found = .Some(now)
+    if !same { a.files[a.at].data.paper.moved = true }
+}
+
+/// Orders a picture again when its file has changed.
+fn App.check_pictures(mut a: App) needs { std.sys.Fs } {
+    if a.at >= a.files.len() || a.files[a.at].data.view != .Page { return }
+    let light = a.hues().page == LIGHT.page
+    for i in 0..a.files[a.at].data.paper.shots.len() {
+        let shot = a.files[a.at].data.paper.shots[i]
+        let want = shot.w
+        let from = a.picture_from(if light { shot.light } else { shot.dark }) ?? continue
+        if from.starts_with("https://") || !a.pictures.contains(from) { continue }
+        let now = stamp_of(from)
+        let .Some(p) = a.pictures.get_view(from) else { continue }
+        if p.stamp == now { continue }
+        let next = Picture { image: p.image, w: p.w, h: p.h, stamp: now }
+        a.pictures.insert(from.clone(), move next)
+        a.orders.push(Order { from: move from, want: std.num.max(want, 0.0) })
+    }
+}

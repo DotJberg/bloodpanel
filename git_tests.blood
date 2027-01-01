@@ -352,18 +352,19 @@ test "the theme follows the Mac, or what was chosen, which is remembered" {
         let prefs = "$home/Library/Preferences/.GlobalPreferences.plist"
         std.sys.Fs.write_atomic(prefs, "_\u{10}\u{13}AppleInterfaceStyle_\u{10}'AppleInterfaceStyleSwitchesAutomatically")?
         let a = App {}
-        a.read_theme(home)
+        a.read_settings(home)
         assert a.hues().page == DARK.page
         // Only the longer name is left once the Mac is set to light.
         std.sys.Fs.write_atomic(prefs, "_\u{10}'AppleInterfaceStyleSwitchesAutomatically")?
         a.check_mac()
         assert a.hues().page == LIGHT.page
-        a.on(.NextTheme, mut ui.Cmds.new<Msg>())
-        assert a.theme == .Dark && a.todo is .Some(.SaveTheme)
-        a.save_theme()
+        a.on(.SetTheme(.Dark), mut ui.Cmds.new<Msg>())
+        assert a.theme == .Dark && a.todo is .Some(.SaveSettings)
+        a.web_images = false
+        a.save_settings()
         let b = App {}
-        b.read_theme(home)
-        assert b.theme == .Dark && b.mac_light && b.hues().page == DARK.page
+        b.read_settings(home)
+        assert !b.web_images && b.theme == .Dark && b.mac_light && b.hues().page == DARK.page
     }
 }
 
