@@ -2,7 +2,7 @@
 
 A fast, lightweight, cross-platform text editor, built first for **reading** code and data, much of it written by AI agents. Written in [Blood](https://github.com/anomalyco/blood).
 
-Status: steps 1 to 5 work: it opens a file or a folder, in color, can edit, undo and save, shows what changed since Git's `HEAD`, shows data files as tables and records, points out their format errors, finds files and text, replaces text in a file or a folder, and shows Markdown as a page with its pictures. It has tabs, settings, and a dark and a light theme. Update this file when a decision changes or a command starts working. Don't document commands that haven't been run.
+Status: 0.1.0 is out, since January 1, 2027. It opens a file or a folder, in color, can edit, undo and save, shows what changed since Git's `HEAD`, shows data files as tables and records, points out their format errors, finds files and text, replaces text in a file or a folder, and shows Markdown as a page with its pictures. It has tabs, settings, and a dark and a light theme. Update this file when a decision changes or a command starts working. Don't document commands that haven't been run.
 
 ## Commands
 
@@ -214,13 +214,23 @@ These are times inside the process, drawn offscreen, so they leave out process l
 3. Folder view and Git: file tree, changed files, gutter marks and diffs.
 4. Data views: tables for CSV, TSV and Parquet, and one record at a time for JSONL.
 5. Search for files and text, and `--goto file:line:col` so other apps, such as T3 Code, can open a line.
-6. Release, when the owner says it's ready: signed macOS build with a Homebrew cask, a Windows installer and a Linux build.
+6. Release, when the owner says it's ready: signed macOS build with a Homebrew cask, a Windows installer and a Linux build. See Releasing.
 
 Finish and check each step before starting the next.
 
-GitHub Actions minutes are limited. Until the first release, workflows may only have a manual trigger (`workflow_dispatch`), and nobody should start one.
+GitHub Actions minutes are limited. There are no workflows, and releases are built on the owner's own computers. A workflow may only have a manual trigger (`workflow_dispatch`), and nobody should start one unless the owner asks.
 
 A `ui` text node has one color ([blood#12612](https://github.com/anomalyco/blood/issues/12612)), so `draw_code` places each colored piece with `View.paint_text`. Painted text has no selection, copy or screen reader support, so BloodPanel adds its own. Screen readers only get the visible text so far.
+
+## Releasing
+
+Only when the owner asks. 0.1.0 went like this:
+
+1. Set `version` in `package.blood`, and push that commit to `main`. Everything is built from that one commit, after the tests and lint pass on each system.
+2. Build with `release/mac.sh` (with `SIGN` and `NOTARY`), `release/linux.sh` and `release\windows.ps1`, each on its own system.
+3. `gh release create vVERSION --draft --target COMMIT`, signed in as DotJberg, and put all five files on it. Compare their SHA-256 with the builds, and only then publish it. The download page links to `releases/latest/download/NAME`, so the names have to stay the same.
+4. Put the new version and the SHA-256 of the .dmg in `Casks/bloodpanel.rb` in `DotJberg/homebrew-tap`, and try `brew upgrade --cask bloodpanel`.
+5. The sizes on the download page are in `src/bloodpanel.ts` in `DotJberg/dotjberg.com`. Cloudflare publishes each push to its `main`.
 
 ## Working in Blood
 
