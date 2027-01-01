@@ -17,6 +17,7 @@ blood build -o bloodpanel
 blood build bloodpanel.bench.main -o /tmp/bloodpanel-bench && /tmp/bloodpanel-bench FILE [WIDTH]
 /tmp/bloodpanel-bench FOLDER WORD     # times a folder search
 release/mac.sh                        # BloodPanel.app and its .dmg, in release/out
+release/linux.sh                      # the .deb, .AppImage and .tar.gz, in release/out (on Linux)
 ```
 
 On Linux, the same commands work once these are installed (Ubuntu 26.04, with Clang 21), and the official `wgpu-native` v29 is unpacked into `/usr/local`:
@@ -29,8 +30,14 @@ sudo ldconfig
 ```
 
 - `release/mac.sh` signs the app and has Apple check it when `SIGN` and `NOTARY` are set (not tried yet, that needs a Developer ID certificate). Without them it only runs on the Mac that made it. `release/Info.plist` lists BloodPanel under Open With for text, data and folders, and never as the default.
+- `release/linux.sh` also needs `sudo apt-get install -y patchelf dpkg-dev unzip desktop-file-utils appstream`. It downloads `wgpu-native`, `appimagetool` and the AppImage runtime, and checks them against the SHA-256 in the script. The same commit gives the same files.
+- The Linux downloads need glibc 2.38: Ubuntu 24.04, Debian 13, or Fedora 39 and later. Tried in clean containers of Ubuntu 24.04 and 26.04, Debian 13 and Fedora 45. Ubuntu 22.04 and Debian 12 are too old, and apt refuses there. `__isoc23_strtol` in Blood's own C code and the bundled `libxkbcommon` are what ask for 2.38.
+- They're built with `BLOOD_CPU=generic`, for every 64-bit Intel or AMD processor. Blood's default needs one from about 2013. In `bench.blood` both are equally fast, except that looking for a rare word in 83 MB takes 17-18 ms instead of 7.
+- `libwgpu_native.so` is next to the program, which finds it by an rpath of `$ORIGIN`. Blood refuses that in `ld_flags` on Linux, so patchelf sets it. The AppImage and the .tar.gz also bring `libxkbcommon` and `libxcb-randr`, which AppImage's excludelist doesn't count on. The rest comes with every desktop, except perhaps a Vulkan driver, which `ui` can't do without.
+- Linux has no way to say "only for Open With". Without a list of defaults, a system gives a file to the first `.desktop` name in the alphabet. So `bloodpanel.desktop` names no kinds of files, and a hidden `zz-bloodpanel-open-with.desktop` does. BloodPanel still gets kinds that no other program opens, such as Parquet.
+- The window is `bloodpanel` on Wayland (from its first title) and `Bloodpanel` in X11's WM_CLASS (from the program's file name), so `bloodpanel.desktop` and the program have to keep their names.
 - Finder hands files to a running app, not on the command line. `hear_files` in `menu.blood` listens for them, and the main loop takes one each round (`next_heard`). To test it, `open -n --env HOME=OTHER -a APP FILE`.
-- From a terminal, BloodPanel starts a copy of itself and gives the terminal back (`start`), because Ctrl+C would lose unsaved edits. `--wait` keeps it there, for programs such as Git. Without a terminal, as from T3 Code, it always stays.
+- From a terminal, BloodPanel starts a copy of itself and gives the terminal back (`start`), because Ctrl+C would lose unsaved edits. `--wait` keeps it there, for programs such as Git. Without a terminal, as from T3 Code, it always stays. On Linux the copy's errors still reach the terminal, because that's where it says that there is no Vulkan driver.
 - No I/O: `buffer.blood` (text, undo, lines and columns), `changes.blood` (comparing two versions, which row shows what, and conflict markers), `editor.blood` (one open file and its keys), `app.blood` (the window: open files, file list, closing).
 - `data.blood` (no I/O): finding rows in CSV, TSV, JSONL and JSON, moving around tables and records, and laying a record out as a page. `parquet.blood`: our own Parquet reader. `problems.blood`: format errors, and the strip that shows them.
 - `find.blood` (no I/O): finding and replacing text in one file, regexes, and `--goto`. `search.blood` (no I/O): the view that searches the folder and replaces in it. `seek.blood`: the thread that does it.
@@ -162,7 +169,7 @@ These are times inside the process, drawn offscreen, so they leave out process l
 - Speed is the main feature: startup, scrolling and search. Measure before claiming a number, and record how it was measured.
 - Every text file opens. Unsupported languages show as plain text, never as an error.
 - Only write to a file when the user saves it. Never lose unsaved edits, and never silently overwrite a file that changed on disk. Never change Git state.
-- macOS on Apple silicon first, then Windows and Linux. It works on Linux, but isn't packaged there yet. Blood's Windows support is experimental. No mobile versions. Build the features first, then settle the looks, then work on other platforms.
+- macOS on Apple silicon first, then Windows and Linux. Blood's Windows support is experimental. No mobile versions. Build the features first, then settle the looks, then work on other platforms.
 - It is a standard desktop app, installed like VS Code: a normal download or a Homebrew cask, which also adds the `bloodpanel` command. Not in the Mac App Store.
 
 ## Build order

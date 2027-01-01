@@ -32,10 +32,14 @@ strip --strip-unneeded "$lib/libwgpu_native.so"
 patchelf --set-rpath '$ORIGIN' "$lib/bloodpanel"
 chmod 755 "$lib/bloodpanel"; chmod 644 "$lib/libwgpu_native.so"
 ln -s ../lib/bloodpanel/bloodpanel "$root/usr/bin/bloodpanel"
-install -m644 release/bloodpanel.desktop "$share/applications/"
+# Where a system has no list of defaults, the first name in the alphabet gets the file. So Open With has
+# an entry of its own, which menus don't show and which comes after everyone else's.
+open=$share/applications/zz-bloodpanel-open-with.desktop
+sed '/^#/d; /^MimeType=/d' release/bloodpanel.desktop > "$share/applications/bloodpanel.desktop"
+sed '/^#/d; /^StartupWMClass=/d; /^Categories=/d; /^Keywords=/d' release/bloodpanel.desktop > "$open"; echo NoDisplay=true >> "$open"
 install -m644 release/bloodpanel.mime.xml "$share/mime/packages/bloodpanel.xml"
 sed "s/VERSION/$version/; s/DATE/$(date -u -d "@$SOURCE_DATE_EPOCH" +%F)/" release/bloodpanel.metainfo.xml > "$share/metainfo/com.dotjberg.bloodpanel.metainfo.xml"
-desktop-file-validate "$share/applications/bloodpanel.desktop"
+desktop-file-validate "$share"/applications/*.desktop
 appstreamcli validate --no-net "$share/metainfo/com.dotjberg.bloodpanel.metainfo.xml"
 for size in 16 24 32 48 64 128 256 512; do install -Dm644 assets/logo/icon-$size.png "$share/icons/hicolor/${size}x$size/apps/bloodpanel.png"; done
 install -Dm644 assets/logo/icon.svg "$share/icons/hicolor/scalable/apps/bloodpanel.svg"
@@ -81,7 +85,7 @@ cp assets/logo/icon-256.png "$work/bloodpanel/bloodpanel.png"; cp "$share/doc/bl
 tar -C "$work" --sort=name --owner=0 --group=0 --numeric-owner --mtime="@$SOURCE_DATE_EPOCH" -c bloodpanel | gzip -9n > "$out/$name.tar.gz"
 
 ln -s usr/lib/bloodpanel/bloodpanel "$root/AppRun"
-cp release/bloodpanel.desktop "$root/"; cp assets/logo/icon-256.png "$root/bloodpanel.png"; ln -s bloodpanel.png "$root/.DirIcon"
+cp "$share/applications/bloodpanel.desktop" "$root/"; cp assets/logo/icon-256.png "$root/bloodpanel.png"; ln -s bloodpanel.png "$root/.DirIcon"
 # This runtime doesn't need FUSE 2.
 TMPDIR=$work ARCH=x86_64 "$work/appimagetool" --appimage-extract-and-run --no-appstream --runtime-file "$work/runtime" "$root" "$out/$name.AppImage" > "$work/log" 2>&1 || { cat "$work/log"; exit 1; }
 
