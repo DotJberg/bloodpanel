@@ -10,9 +10,19 @@
 </div>
 
 > [!NOTE]
-> Nothing to install yet. So far it opens a file or a folder, in color, can edit and save, shows what changed since the last Git commit, and shows CSV, TSV, JSON, JSONL and Parquet files as tables and records. It also points out mistakes in CSV, TSV, JSON, JSONL, YAML, TOML and XML files. It can find and replace text in a file or a whole folder, with or without a regex, and find files by name. Markdown files open as a formatted page with their pictures. There are tabs, and a dark and a light theme.
+> This is an early version, written in a language that is itself very new. If something doesn't work, please [open an issue](https://github.com/DotJberg/bloodpanel/issues).
 
-AI agents write more of our code, so we spend less time typing it and more time checking it. Most editors are still built around typing. BloodPanel is being built for reading first: open a project, see what changed, understand it, fix what needs fixing, and get back to work.
+## Download
+
+Get it from **[dotjberg.com/bloodpanel/download](https://dotjberg.com/bloodpanel/download)**, for macOS 15 or later on Apple silicon, 64-bit Windows, and Linux. On a Mac with Homebrew:
+
+```sh
+brew install --cask dotjberg/tap/bloodpanel
+```
+
+## Why
+
+AI agents write more of our code, so we spend less time typing it and more time checking it. Most editors are still built around typing. BloodPanel is built for reading first: open a project, see what changed, understand it, fix what needs fixing, and get back to work.
 
 ## What it does
 
@@ -21,7 +31,11 @@ AI agents write more of our code, so we spend less time typing it and more time 
 - Shows Git changes in the file list, beside each line and as a diff
 - Edits and saves when you need to
 - Shows JSON, JSONL, CSV, TSV and Parquet files as tables and records, even large ones
+- Points out mistakes in JSON, JSONL, CSV, TSV, YAML, TOML and XML files
+- Shows Markdown as a page, with its pictures
+- Finds and replaces text in a file or a whole folder, with or without a regex
 - Has one search box for files and text
+- Has tabs, and a dark and a light theme
 - Runs on macOS, Linux and Windows
 
 It won't have AI features, extensions or a debugger.
