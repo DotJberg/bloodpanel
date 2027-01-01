@@ -58,7 +58,8 @@ fn shell(a: App, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
     let folder: str = std.path.file_name(a.root) ?? a.root.clone()
     // Without the strip at the top, this is the only place that says where the file is.
     let (path, rest) = a.title()
-    let title = if !MAC { "$path$rest" } else if a.at >= a.files.len() { if folder == "" { "BloodPanel" } else { move folder } } else {
+    // Wayland names the app after the first title, so that one is the same for every window.
+    let title = if !MAC { if a.icons { "$path$rest" } else { "BloodPanel" } } else if a.at >= a.files.len() { if folder == "" { "BloodPanel" } else { move folder } } else {
         let s = a.files[a.at]
         "${if s.buf.dirty() { "\u{25CF} " } else { "" }}${s.name}${if folder != "" { " \u{2014} $folder" } else { "" }}"
     }
@@ -120,7 +121,7 @@ fn run(move app: App) -> u8 needs { ui.desktop.Host, ui.WindowHost, std.sys.Fs, 
     defer std.sync.Channel.release(move roots)
     // The Mac's dialog waits on the main thread. The others are programs, and a window that waits for
     // one looks stuck.
-    let picks: std.sync.Channel<bool> = std.sync.Channel.unbounded()
+    let picks: std.sync.Channel<(bool, str)> = std.sync.Channel.unbounded()
     defer std.sync.Channel.release(move picks)
     let picked: std.sync.Channel<Option<str>> = std.sync.Channel.unbounded()
     defer std.sync.Channel.release(move picked)
@@ -129,7 +130,7 @@ fn run(move app: App) -> u8 needs { ui.desktop.Host, ui.WindowHost, std.sys.Fs, 
     let asking = false
     let following = false
     scope {
-        let asker = fork { while (try picks.recv()) is .Ok(folder) { let _ = answered.send(ask_for(folder)); let _ = Waker.post_event(host, EV_WAKE, 0, 0, 0) } }
+        let asker = fork { while (try picks.recv()) is .Ok((folder, from)) { let _ = answered.send(ask_for(folder, from)); let _ = Waker.post_event(host, EV_WAKE, 0, 0, 0) } }
         // Pages can have dozens of badges, and each one is its own download.
         let painter = fork { let _ = std.tasks.run_workers<()>(PAINTERS) { _ => paint(host, temp, orders, easel) } }
         let seeker = fork { seek(host, asks, answer) }
@@ -164,7 +165,11 @@ fn run(move app: App) -> u8 needs { ui.desktop.Host, ui.WindowHost, std.sys.Fs, 
                     .Ok(.None) => ()
                     .Err(_) => a.say(NO_DIALOG)
                 }
-            } else if pick is .Some(pick) && !asking { asking = true; let _ = picks.send(pick == .Folder) }
+            } else if pick is .Some(pick) && !asking {
+                asking = true
+                let from = if a.root != "" || a.at >= a.files.len() { a.root.clone() } else { std.path.parent(std.sys.Fs.resolve(a.files[a.at].path) ?? "") ?? "" }
+                let _ = picks.send((pick == .Folder, from))
+            }
             while picked.try_recv() is .Ok(got) {
                 asking = false
                 if got is .Some(path) { chosen = path.clone() } else { a.say("$NO_DIALOG Or install zenity or kdialog.") }
