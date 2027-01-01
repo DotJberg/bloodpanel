@@ -2,7 +2,7 @@
 
 A fast, lightweight, cross-platform text editor, built first for **reading** code and data, much of it written by AI agents. Written in [Blood](https://github.com/anomalyco/blood).
 
-Status: steps 1 to 4 work: it opens a file or a folder, in color, can edit, undo and save, shows what changed since Git's `HEAD`, and shows data files as tables and records and points out their format errors. Update this file when a decision changes or a command starts working. Don't document commands that haven't been run.
+Status: steps 1 to 5 work: it opens a file or a folder, in color, can edit, undo and save, shows what changed since Git's `HEAD`, shows data files as tables and records, points out their format errors, and finds files and text. Update this file when a decision changes or a command starts working. Don't document commands that haven't been run.
 
 ## Commands
 
@@ -11,12 +11,15 @@ blood check && blood test && blood lint
 blood test --skip-tag slow & blood test --tag slow & wait    # the same tests, side by side
 blood build -o bloodpanel
 ./bloodpanel FILE_OR_FOLDER
+./bloodpanel [FILE_OR_FOLDER] --goto FILE:LINE:COLUMN     # both count from 1, and can be left out
 ./bloodpanel FILE_OR_FOLDER --screenshot out.png     # draw one frame offscreen, to check it without a window
 blood build bloodpanel.bench.main -o /tmp/bloodpanel-bench && /tmp/bloodpanel-bench FILE [WIDTH]
+/tmp/bloodpanel-bench FOLDER WORD     # times a folder search
 ```
 
 - No I/O: `buffer.blood` (text, undo, lines and columns), `changes.blood` (comparing two versions, which row shows what, and conflict markers), `editor.blood` (one open file and its keys), `app.blood` (the window: open files, file list, closing).
 - `data.blood` (no I/O): finding rows in CSV, TSV, JSONL and JSON, moving around tables and records, and laying a record out as a page. `parquet.blood`: our own Parquet reader. `problems.blood`: format errors, and the strip that shows them.
+- `find.blood` (no I/O): finding text in one file, and `--goto`. `search.blood` (no I/O): the box that searches the folder. `seek.blood`: the thread that does it.
 - `view.blood` draws the text and diff and takes raw input. `list.blood` draws the file list, and `table.blood` tables.
 - `disk.blood`: loading, saving, listing folders and the clipboard. `git.blood`: `HEAD`, changed files and the folder watcher. `main.blood`: startup and the window. `bench.blood`: timings.
 - Rows and lines differ while a diff shows, because removed lines take up rows. Convert with `row_of`, `place_of` and `Editor.line_at`.
@@ -31,22 +34,31 @@ blood build bloodpanel.bench.main -o /tmp/bloodpanel-bench && /tmp/bloodpanel-be
 - Files that can show in more than one way have a Text, Table and Record switch in the top right corner (`draw_toggles`), and Cmd+Shift+V. Everything opens as its table or records when it can. Cmd+Shift+M, or Hide, turns the strip and marks for problems off and on.
 - Drawing does no I/O. `App.ready` runs after every message and fetches the rows and columns about to show, which is why `App` knows the window's size. Anything that calls `App.on` without `App.perform`, such as `bench.blood`, has to call it too.
 - The official `parquet` package can't return rows and refuses nested columns, so `parquet.blood` reads the format itself. It only reads the pages it needs. Files can be damaged, so check every number read from one: a crash would lose unsaved edits in other files. It can't read Brotli, LZ4 or encrypted files.
+- Find (Cmd+F, then Enter, Cmd+G or F3) always looks through the file's text. In a table or a record, `show_hit` turns a match into a row and column, and `find_in_page` marks it on the record's page. Parquet can't be searched yet.
+- `find_all` runs from `App.ready`, so matches are found again after every edit.
+- Cmd+P searches file names and text, and Cmd+Shift+F only text. With no folder open, Cmd+P and Cmd+Shift+F find in the file. `name:12:5` opens a file at a line and column.
+- `App.ask` leaves a question in `Search.ask`. The main loop sends it to `seek`, which answers in parts with the question's number. It drops a question as soon as there's a newer one, and lists the folder again only when the box opens.
+- Folder search follows `.gitignore`, uses unsaved edits, and skips binary files and files over 512 MB (and says how many were too big). It lists one result for each line, at most 200 for a file and 5,000 altogether.
+- Searching ignores case for A to Z only, unless Match case is on. There's no regex and no replace yet.
+- Shortcuts for the whole window go in `draw` and in `window_key`, or the text takes them first.
 - Tests that call `Editor.key` directly skip tables and records. Send a `Msg.Key` instead.
 - Timings from `bench.blood` on the owner's Apple silicon Mac, 1000 x 720 at 2x, three runs each. A 120 Hz frame allows 8.3 ms.
 
 | File | First frame | Scroll, median | Scroll, 99th percentile | Typing at the top, median | Typing, 99th percentile |
 |---|---|---|---|---|---|
-| Rust, 102,000 lines, 7 MB | 24-44 ms | 0.6 ms | 1.6-1.8 ms | 0.6 ms | 0.9-1.6 ms |
-| The same, with 34,000 changes showing | 37-47 ms | 0.9 ms | 2.4-2.6 ms | 1.0 ms | 2.8-3.2 ms |
-| JSONL, 20,000 lines, 86 MB | 58-64 ms | 0.9 ms | 1.0-1.1 ms | 2.7 ms | 5.4-6.0 ms |
-| The same, in Git with 2 changes showing | 108-116 ms | 0.8 ms | 1.4-2.0 ms | 2.6 ms | 5.6-5.9 ms |
-| CSV table, 700,000 rows, 83 MB | 79-85 ms | 0.7 ms | 1.4-1.9 ms | | |
-| Parquet table, 200,000 chats, 5 MB | 32-35 ms | 0.8 ms | 2.0-2.1 ms | | |
-| Parquet table, 300 columns, 15 MB | 32-34 ms | 0.8 ms | 1.1-2.1 ms | | |
+| Rust, 102,000 lines, 7 MB | 25-27 ms | 0.6 ms | 1.6-1.7 ms | 0.6 ms | 0.9-1.0 ms |
+| The same, with 34,000 changes showing | 36-39 ms | 0.8 ms | 1.3-2.3 ms | 0.9-1.0 ms | 1.8-2.5 ms |
+| JSONL, 20,000 lines, 86 MB | 60-62 ms | 0.7 ms | 0.8 ms | 2.0 ms | 5.7-6.1 ms |
+| The same, in Git with 2 changes showing | 108-118 ms | 0.7 ms | 2.0 ms | 2.5 ms | 5.1-6.1 ms |
+| CSV table, 700,000 rows, 83 MB | 81-89 ms | 0.6 ms | 0.9-1.8 ms | | |
+| Parquet table, 200,000 chats, 5 MB | 29-36 ms | 0.6 ms | 1.8-2.0 ms | | |
+| Parquet table, 300 columns, 15 MB | 31-38 ms | 0.6 ms | 1.1-1.9 ms | | |
 
-These were taken before files were checked for format errors. The check adds about 5 ms to opening the 86 MB JSONL file, measured while the Mac was busy. Retake the table when it's idle.
+Going to the next record of that JSONL file takes 0.6 ms (median) and 2.0-2.3 ms (99th percentile).
 
-Going to the next record of that JSONL file takes 0.7 ms (median) and 2.0-2.3 ms (99th percentile).
+Typing with the find bar open takes 0.8 ms (median) in the Rust file and 4.5 ms in the JSONL file when nothing matches, 5.3 ms with 492,000 matches, and 12 ms with the most it keeps, a million.
+
+Searching Blood's source (8,049 files, 253 MB) for `parse_row` takes 91-97 ms for 65 lines, after 37-68 ms to list the files when the box opens.
 
 These are times inside the process, drawn offscreen, so they leave out process launch and the display.
 

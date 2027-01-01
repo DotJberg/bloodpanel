@@ -45,6 +45,7 @@ pub struct App {
     /// A letter for each changed path, and a dot for each folder that holds one.
     pub marks: std.Map<str, str> = std.Map.new()
     pub todo: Option<Todo> = .None
+    pub search: Search = Search {}
     /// The window's size and the width of a character, to know what shows before drawing it.
     pub w: f32 = 1000.0
     pub h: f32 = 720.0
@@ -110,7 +111,7 @@ fn App.list_key(mut a: App, key: ui.KeyIn, geo: Geo, h: f32, mut cmds: ui.Cmds<M
     let page = std.num.max((h / ROW_H).to_u64(), 2) - 1
     let to = at
     match key {
-        .Escape => { cmds.focus(EDITOR()); return }
+        .Escape => { cmds.focus(a.main_id()); return }
         .Up => to = at.saturating_sub(1)
         .Down => to = at + 1
         .PageUp => to = at.saturating_sub(page)
@@ -164,6 +165,7 @@ pub fn App.close_next(mut a: App, mut cmds: ui.Cmds<Msg>) {
     for i in 0..a.files.len() {
         if !a.files[i].buf.dirty() || a.files[i].let_go { continue }
         a.at = i
+        a.search.open = false
         a.files[i].bar = .Closing
         cmds.focus(BAR().child("save"))
         return
@@ -188,7 +190,11 @@ fn App.refresh(mut a: App, move found: Fresh) {
     }
 }
 
+/// What has the keyboard when the file list doesn't.
+fn App.main_id(a: App) -> ui.Id { if a.search.open { SEARCH() } else { EDITOR() } }
+
 pub fn App.on(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    if a.search_on(msg, mut cmds) { return }
     match move msg {
         .CloseAsked => {
             for i in 0..a.files.len() { a.files[i].let_go = false }
@@ -216,10 +222,10 @@ pub fn App.on(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .ToggleList => if a.root != "" {
             a.list = !a.list
-            if !a.list { a.in_list = false; cmds.focus(EDITOR()) }
+            if !a.list { a.in_list = false; cmds.focus(a.main_id()) }
         }
         .FocusList => if a.root != "" {
-            if a.in_list { cmds.focus(EDITOR()) } else { a.list = true; cmds.focus(LIST()) }
+            if a.in_list { cmds.focus(a.main_id()) } else { a.list = true; cmds.focus(LIST()) }
         }
         .ListFocus(on) => a.in_list = on
         .ListKey { key, geo, h } => a.list_key(key, geo, h, mut cmds)
@@ -231,6 +237,10 @@ pub fn App.on(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             a.todo = .Some(.List)
             // The file on screen may be one of those that changed.
             if a.at < a.files.len() { a.files[a.at].on(.Tick, mut cmds) }
+        }
+        .FindOpen | .FindStep { .. } if a.search.open => {
+            a.search.open = false
+            if a.at < a.files.len() { a.files[a.at].on(.FindOpen, mut cmds) }
         }
         rest => if a.at < a.files.len() { a.files[a.at].on(move rest, mut cmds) }
     }

@@ -17,7 +17,7 @@ pub enum Bar {
 /// Work for the outside world.
 pub enum Todo {
     /// Show a file, with its changes when `diff` is set.
-    Open { path: str, diff: bool, geo: Geo }
+    Open { path: str, diff: bool, geo: Geo, to: Option<Goto> = .None }
     /// Read the folders shown in the file list again.
     List
     Copy(str)
@@ -70,6 +70,7 @@ pub struct Editor {
     pub conflicts: Vec<Conflict> = []
     /// The rows in this file, if it's that kind of file, and whether they show instead of the text.
     pub data: Data = Data {}
+    pub find: Find = Find {}
     /// Parts of the text that copying leaves out.
     pub soft: Vec<(u64, u64)> = []
 }
@@ -133,6 +134,22 @@ pub enum Msg {
     FixProblem(Geo)
     /// Hides the strip and the marks, or brings them back.
     ToggleProblems
+    /// The bar that finds text in this file.
+    FindOpen
+    FindClose
+    FindEdit { change: ui.FieldChange, geo: Geo }
+    FindCase(Geo)
+    FindStep { back: bool, geo: Geo }
+    /// The box that searches the folder.
+    SearchOpen(Scope)
+    SearchClose
+    SearchEdit(ui.FieldChange)
+    SearchCase
+    SearchScope(Scope)
+    SearchKey { key: ui.KeyIn, h: f32 }
+    SearchPick { row: u64, geo: Geo }
+    SearchWheel { dy: f32, h: f32 }
+    Answer(Answer)
 }
 
 pub fn Editor.open(path: str, move text: str) -> Editor {
@@ -543,7 +560,7 @@ fn Editor.key(mut s: Editor, key: ui.KeyIn, mods: ui.Mods, geo: Geo) {
         .Backspace => s.erase(if mods.cmd { s.buf.starts[line] } else if mods.opt { s.buf.word_left(at) } else { s.buf.left(at) })
         .Delete => s.erase(if mods.cmd { s.buf.line_end(line) } else if mods.opt { s.buf.word_right(at) } else { s.buf.right(at) })
         .Escape => {
-            if s.bar is .None { s.move_to(at, false) } else { s.bar = .None; s.closing = false }
+            if !(s.bar is .None) { s.bar = .None; s.closing = false } else if s.find.open { s.find_close() } else { s.move_to(at, false) }
         }
         .Up => { if mods.cmd { s.move_to(0, shift) } else { vertical = true; s.move_rows(-1, shift) } }
         .Down => { if mods.cmd { s.move_to(s.buf.len(), shift) } else { vertical = true; s.move_rows(1, shift) } }
@@ -570,7 +587,7 @@ fn Editor.key(mut s: Editor, key: ui.KeyIn, mods: ui.Mods, geo: Geo) {
 }
 
 pub fn Editor.on(mut s: Editor, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
-    if s.data_on(msg, mut cmds) { return }
+    if s.find_on(msg, mut cmds) || s.data_on(msg, mut cmds) { return }
     // Scrolling and selecting in a record work like they do in any other text.
     if s.data.view == .Record && s.data.page.len() > 0 && (msg is .Wheel { .. } || msg is .Press { .. } || msg is .Drag { .. } || msg is .Release) {
         s.data.page[0].on(move msg, mut cmds)

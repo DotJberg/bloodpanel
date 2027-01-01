@@ -3,16 +3,47 @@ namespace bloodpanel
 
 pub fn main() -> u8 {
     provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, ui.WindowHost, Waker } {
-        let args = std.os.args()
-        if args.len() != 1 && !(args.len() == 3 && args[1] == "--screenshot") {
-            std.sys.Stdio.eprintln("usage: bloodpanel FILE_OR_FOLDER [--screenshot OUT.png]")
+        let .Some(w) = wanted(std.os.args()) else {
+            std.sys.Stdio.eprintln("usage: bloodpanel [FILE_OR_FOLDER] [--goto FILE[:LINE[:COLUMN]]] [--screenshot OUT.png]")
             return 2
         }
-        match open_any(args[0]) {
-            .Ok(app) => if args.len() == 3 { screenshot(move app, args[2]) } else { run(move app) }
+        match open_wanted(w) {
+            .Ok(app) => if w.shot != "" { screenshot(move app, w.shot) } else { run(move app) }
             .Err(why) => { std.sys.Stdio.eprintln("bloodpanel: $why"); 1 }
         }
     }
+}
+
+/// What the command line asks for. Empty when it doesn't say.
+struct Wanted { path: str = "", goto: str = "", shot: str = "" }
+
+fn wanted(args: [str]) -> Option<Wanted> {
+    let w = Wanted {}
+    let i: u64 = 0
+    while i < args.len {
+        let flag = args[i] == "--goto" || args[i] == "--screenshot"
+        if flag && (i + 1 == args.len || args[i + 1] == "") { return .None }
+        if args[i] == "--goto" { w.goto = args[i + 1].clone() }
+        else if flag { w.shot = args[i + 1].clone() }
+        else if w.path == "" && !args[i].starts_with("--") { w.path = args[i].clone() }
+        else { return .None }
+        i += if flag { 2 } else { 1 }
+    }
+    if w.path == "" && w.goto == "" { .None } else { .Some(move w) }
+}
+
+fn open_wanted(w: Wanted) -> Result<App, str> needs { std.sys.Fs } {
+    if w.goto == "" { return open_any(w.path) }
+    // A file can have a name that ends in a colon and a number.
+    let (path, spot) = split_spot(w.goto)
+    if stat_real(w.goto) is .Some(_) { path = w.goto.clone(); spot = .None }
+    let a = open_any(if w.path == "" { path.clone() } else { w.path.clone() })?
+    let to: Option<Goto> = if spot is .Some((line, col)) { .Some(Goto { line: line.saturating_sub(1), col: col.saturating_sub(1) }) } else { .None }
+    let room = layout(a, a.w, a.h, a.cw).geo
+    // The same name the file list would use for it.
+    let full = if a.root == "" { path.clone() } else { std.sys.Fs.resolve(path) ?? path.clone() }
+    a.show(full, false, room, to)
+    .Ok(move a)
 }
 
 fn shell(a: App, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
@@ -52,27 +83,42 @@ fn run(move app: App) -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Clock, st
     defer std.sync.Channel.release(move found)
     let out = found.sink()
     defer std.sync.Sink.release(move out)
+    let answers: std.sync.Channel<Answer> = std.sync.Channel.unbounded()
+    defer std.sync.Channel.release(move answers)
+    let answer = answers.sink()
+    defer std.sync.Sink.release(move answer)
+    let asks: std.sync.Channel<Ask> = std.sync.Channel.unbounded()
+    defer std.sync.Channel.release(move asks)
     scope {
+        let seeker = fork { if root != "" { seek(root, host, asks, answer) } }
         let watcher = fork { if root != "" { follow(root, host, out) } }
         while turn(mut r, mut a) {
             while found.try_recv() is .Ok(news) {
                 let _ = r.send(mut a, ui.app.MAIN, .Fresh(news)) { mut a, move msg, mut cmds => a.on(move msg, mut cmds); a.perform(mut cmds, host) }
             }
+            while answers.try_recv() is .Ok(news) {
+                let _ = r.send(mut a, ui.app.MAIN, .Answer(news)) { mut a, move msg, mut cmds => a.on(move msg, mut cmds) }
+            }
+            if std.mem.take(mut a.search.ask) is .Some(ask) { let _ = asks.send(move ask) }
             if r.window(ui.app.MAIN) is .Some(info) {
                 if a.w != info.w || a.h != info.h || a.cw != cw {
                     let _ = r.send(mut a, ui.app.MAIN, .Size { w: info.w, h: info.h, cw }) { mut a, move msg, mut cmds => a.on(move msg, mut cmds); a.perform(mut cmds, host) }
                 }
                 let at = caret_rect(a, info.w, info.h, cw)
                 let edge = a.over_edge || a.sizing
+                let finding = a.search.open || (a.at < a.files.len() && a.files[a.at].find.open)
                 let _ = r.with_window(ui.app.MAIN) { mut w =>
-                    let _ = w.set_ime_cursor(ui.ImeCursor.at(at, 0, 0))
+                    // A search field places its own.
+                    // ponytail: typing Japanese in the text while the find bar is open puts the popup in the corner, track the focus if that matters
+                    if !finding { let _ = w.set_ime_cursor(ui.ImeCursor.at(at, 0, 0)) }
                     let _ = w.set_cursor(if edge { .ResizeEW } else { .Default })
                 }
             }
         }
-        // The watcher can be asleep for up to a minute, and has nothing to clean up.
+        // The watcher can be asleep for up to a minute, and neither thread has anything to clean up.
         if root != "" { r.close(); std.os.exit(0) }
         std.tasks.Task.join_ok(move watcher)
+        std.tasks.Task.join_ok(move seeker)
     }
     0
 }

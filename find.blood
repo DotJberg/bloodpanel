@@ -1,0 +1,284 @@
+/// Finding text in one file, and the bar that does it. In a table or a record this looks through
+/// the file's text and goes to the cell or record that holds the match. No I/O.
+namespace bloodpanel
+
+/// A file can match this many times before the rest are left out.
+priv const MOST_HITS: u64 = 1_000_000
+
+pub struct Find {
+    pub open: bool = false
+    pub field: ui.TextField = ui.TextField {}
+    pub cased: bool = false
+    /// Where each match starts and ends, in order.
+    pub hits: Vec<(u64, u64)> = []
+    /// The match last gone to.
+    pub at: u64 = 0
+    /// What `hits` was made from.
+    made: Option<(u64, str)> = .None
+    /// Scroll to the match once its record has been laid out.
+    pub land: bool = false
+}
+
+/// A spot to open a file at, counting from 0, with the text that was searched for to get there.
+pub struct Goto { pub line: u64, pub col: u64 = 0, pub word: str = "", pub cased: bool = false }
+
+/// Where `word` next starts at or after `from`.
+// ponytail: only A to Z match in either case, use `regex` if people search for accented words in the wrong one
+pub fn seek_word(text: str, word: str, cased: bool, from: u64) -> Option<u64> {
+    if cased { try std.text.find_from(text, word, from) } else { try std.text.find_fold_from(text, word, from) }
+}
+
+fn hits_in(text: str, word: str, cased: bool, from: u64) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    if word == "" { return out }
+    let at = from
+    while out.len() < MOST_HITS && seek_word(text, word, cased, at) is .Some(hit) {
+        at = hit + word.len()
+        out.push((hit, at))
+    }
+    out
+}
+
+/// The first match that ends after byte `at`.
+pub fn first_hit(hits: [(u64, u64)], at: u64) -> u64 {
+    let (lo, hi) = (0u64, hits.len)
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if hits[mid].1 <= at { lo = mid + 1 } else { hi = mid }
+    }
+    lo
+}
+
+/// What to look for in the text, which can spell it differently than a table or a record does.
+// ponytail: JSON that writes é as \u00e9 isn't found in a record, decode each one if that comes up
+fn Editor.find_word(s: Editor) -> str {
+    let word = s.find.field.value
+    if s.data.view == .Text { return word.clone() }
+    if s.data.is_table() { return word.replace("\"", "\"\"") }
+    let out = std.bytes.Bytes.new()
+    std.json.push_str(mut out, word)
+    let json = out.into_str_lossy()
+    json[1..json.len() - 1].clone()
+}
+
+/// Finds every match again if the text or the search is different from last time.
+pub fn Editor.find_all(mut s: Editor) {
+    if !s.find.open { return }
+    if s.data.view != .Text { s.index() }
+    let word = s.find_word()
+    let made = (s.buf.rev(), "${s.find.cased}${s.data.view == .Text}$word")
+    if s.find.made == .Some(made.clone()) { return }
+    // Column names aren't part of any row.
+    let from = if s.data.view == .Text { 0 } else if s.data.rows.is_empty() { s.buf.len() } else { s.data.rows[0].0 }
+    s.find.hits = hits_in(s.buf.text(), word, s.find.cased, from)
+    s.find.made = .Some(move made)
+}
+
+/// Whether the matches still fit the text, so they can be drawn.
+pub fn Editor.has_hits(s: Editor) -> bool {
+    s.find.hits.len() > 0 && s.find.made is .Some((rev, _)) && rev == s.buf.rev()
+}
+
+/// The match to go on from, and whether it's the one on screen.
+fn Editor.find_here(s: Editor) -> (u64, bool) {
+    let hits = s.find.hits
+    if s.data.view == .Text {
+        let i = first_hit(hits, s.sel.start())
+        return (i, i < hits.len() && hits[i] == (s.sel.start(), s.sel.end()))
+    }
+    if s.data.rows.is_empty() { return (0, false) }
+    let at = s.find.at
+    if at < hits.len() && s.data.row_at(hits[at].0) == s.data.row && (s.data.view == .Record || s.col_at(hits[at].0) == s.data.col) { return (at, true) }
+    (first_hit(hits, s.data.rows[s.data.row].0), false)
+}
+
+/// The column of a table's text that byte `at` is in.
+fn Editor.col_at(s: Editor, at: u64) -> u64 {
+    let .Delimited(c) = s.data.source else { return 0 }
+    let spans: Vec<csv.FieldSpan> = []
+    let row = s.data.rows[s.data.row_at(at)]
+    let data: [u8] = s.buf.text()[row.0..row.1]
+    let read: Option<Option<csv.Row>> = try csv.parse_row(data, 0, csv.Options { delimiter: c, track_lines: false }, 1, mut spans)
+    if read is .None { return 0 }
+    for i in 0..spans.len() { if at - row.0 < spans[i].end + 1 { return i } }
+    spans.len().saturating_sub(1)
+}
+
+fn Editor.show_hit(mut s: Editor, i: u64, geo: Geo) {
+    s.find.at = i
+    let (from, end) = s.find.hits[i]
+    if s.data.view == .Text { s.show_range(from, end, geo); return }
+    if s.data.view == .Table { s.data.col = s.col_at(from) }
+    s.go(s.data.row_at(from), geo)
+    s.find.land = true
+}
+
+/// Selects part of the text, and scrolls there if it isn't on screen.
+fn Editor.show_range(mut s: Editor, from: u64, end: u64, geo: Geo) {
+    let line = s.buf.line_of(from)
+    let row = row_of(s.gaps(geo), line)
+    let first = first_row(s, geo)
+    if row <= first || row + 4 > first + rows(geo) { s.show_line(line, 0, geo) }
+    s.on_old = false
+    s.move_to(end, false)
+    s.sel.anchor = from
+    s.goal = .None
+    s.reveal(geo)
+}
+
+pub fn Editor.find_step(mut s: Editor, back: bool, geo: Geo) {
+    s.find_all()
+    let n = s.find.hits.len()
+    if n == 0 { return }
+    let (i, on) = s.find_here()
+    s.show_hit(if back { (i + n - 1) % n } else if on { (i + 1) % n } else { i % n }, geo)
+}
+
+/// Marks the matches in the record on screen, and scrolls to the one just gone to.
+pub fn Editor.find_in_page(mut s: Editor, geo: Geo) {
+    if s.data.view != .Record || s.data.page.is_empty() { return }
+    let word = if s.find.open { s.find.field.value.clone() } else { "" }
+    let made: Option<(u64, str)> = .Some((s.data.page[0].buf.rev(), "${s.find.cased}$word"))
+    if s.data.page[0].find.made != made {
+        s.data.page[0].find.made = move made
+        let all = ui.doc.Selection { anchor: 0, caret: s.data.page[0].buf.len() }
+        // A match can go on past a line break that isn't in the value.
+        let hits = hits_in(s.data.page[0].taken(all), word, s.find.cased, 0)
+        let (next, added) = (0u64, 0u64)
+        for i in 0..hits.len() {
+            let soft = s.data.page[0].soft
+            while next < soft.len() && soft[next].0 <= hits[i].0 + added { added += soft[next].1 - soft[next].0; next += 1 }
+            let (k, more) = (next, added)
+            while k < soft.len() && soft[k].0 < hits[i].1 + more { more += soft[k].1 - soft[k].0; k += 1 }
+            hits[i] = (hits[i].0 + added, hits[i].1 + more)
+        }
+        s.data.page[0].find.hits = move hits
+    }
+    if !std.mem.replace(mut s.find.land, false) || s.find.at >= s.find.hits.len() { return }
+    let n = s.data.page[0].find.hits.len()
+    if n == 0 { return }
+    let first = first_hit(s.find.hits, s.data.rows[s.data.row].0)
+    let skip: u64 = 0
+    if s.data.is_table() {
+        // Column names are on the page too, so count from the start of the value instead.
+        let col = s.col_at(s.find.hits[s.find.at].0)
+        while first < s.find.at && s.col_at(s.find.hits[first].0) != col { first += 1 }
+        if col < s.data.tops.len() { skip = first_hit(s.data.page[0].find.hits, s.data.tops[col] + s.data.names[col].len()) }
+    }
+    let (from, end) = s.data.page[0].find.hits[std.num.min(skip + s.find.at.saturating_sub(first), n - 1)]
+    s.data.page[0].show_range(from, end, geo)
+}
+
+/// Opens the file at a spot. Tables and JSONL go to the row that holds it.
+pub fn Editor.goto(mut s: Editor, to: Goto, geo: Geo) {
+    if s.data.source is .Parquet(_) { s.go(to.line, geo); return }
+    let line = std.num.min(to.line, s.buf.lines() - 1)
+    let at = s.buf.starts[line]
+    let end = s.buf.line_end(line)
+    for _ in 0..to.col {
+        if at >= end { break }
+        at += 1
+        while at < end && !s.buf.text().is_char_boundary(at) { at += 1 }
+    }
+    if to.word != "" {
+        s.find.field.set(to.word)
+        s.find.cased = to.cased
+        s.find.open = true
+        for _ in 0..2 {
+            s.find_all()
+            let i = first_hit(s.find.hits, at)
+            if i < s.find.hits.len() && s.find.hits[i].0 == at { s.show_hit(i, geo); return }
+            // Not something a table or a record shows, such as a column's name.
+            s.show_as(.Text, geo)
+        }
+    }
+    if s.data.view != .Text && !(s.data.source is .Json) && s.data.rows.len() > 0 && at >= s.data.rows[0].0 { s.go(s.data.row_at(at), geo); return }
+    s.show_as(.Text, geo)
+    s.show_line(line, 0, geo)
+    s.move_to(at, false)
+    s.reveal(geo)
+}
+
+/// Handles the bar's messages. False when it's something else.
+pub fn Editor.find_on(mut s: Editor, msg: Msg, mut cmds: ui.Cmds<Msg>) -> bool {
+    match msg {
+        .FindOpen => {
+            let record = s.data.view == .Record && s.data.page.len() > 0
+            let picked = if record { s.data.page[0].taken(s.data.page[0].sel) } else if s.data.view == .Text && !s.on_old { s.buf.text()[s.sel.start()..s.sel.end()].clone() } else { "" }
+            if picked != "" && picked.len() < 200 && !picked.contains("\n") { s.find.field.set(picked) }
+            s.find.field.select_all()
+            s.find.open = true
+            s.find_all()
+            cmds.focus(FIND())
+        }
+        .FindClose => { s.find_close(); cmds.focus(EDITOR()) }
+        .FindEdit { change, geo } => {
+            let before = s.find.field.value.clone()
+            let _ = s.find.field.apply_change(change)
+            if s.find.field.value != before { s.find_again(geo) }
+        }
+        .FindCase(geo) => { s.find.cased = !s.find.cased; s.find_again(geo); cmds.focus(FIND()) }
+        .FindStep { back, geo } => {
+            if s.find.field.value == "" { s.find.open = true; cmds.focus(FIND()); return true }
+            s.find.open = true
+            s.find_step(back, geo)
+        }
+        _ => return false
+    }
+    true
+}
+
+pub fn Editor.find_close(mut s: Editor) {
+    s.find.open = false
+    s.find.hits.clear()
+    s.find.made = .None
+}
+
+/// After the search changed: stays on this match if it still fits, or else goes to the next one.
+fn Editor.find_again(mut s: Editor, geo: Geo) {
+    s.find_all()
+    let n = s.find.hits.len()
+    if n > 0 { s.show_hit(s.find_here().0 % n, geo) }
+}
+
+// Drawing it.
+
+pub const FIND_H: f32 = 44.0
+
+pub fn FIND() -> ui.Id { ui.key("root").child("main").child("find").child("query") }
+
+pub fn draw_find(s: Editor, mut v: ui.View<Msg>, geo: Geo) {
+    let look = v.style(ui.Style { bg: .Some(rgb(0x1D1A1E)), pad: ui.Insets.xy(PAD, 0.0), clip_children: true })
+    let small = ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }
+    let n = s.find.hits.len()
+    let many = "${grouped(n)}${if n == MOST_HITS { "+" } else { "" }}"
+    let (i, on) = s.find_here()
+    let say = if s.data.source is .Parquet(_) { "Parquet files can't be searched yet" }
+        else if s.find.field.value == "" { "" }
+        else if n == 0 { "No matches" }
+        else if on { "${grouped(i + 1)} of $many" }
+        else { "$many ${if n == 1 { "match" } else { "matches" }}" }
+    let words = v.style(ui.Style { color: .Some(rgb(if n == 0 { 0xE6B673 } else { 0xB8B0AA })) })
+    v.row("find", ui.Box { h: .Fixed(FIND_H), align: .Center, gap: 8.0, style: look }) { mut v =>
+        draw_query(mut v, "Find in this file", s.find.field) { move change => .FindEdit { change: move change, geo } }
+        v.on_key(.Enter, ui.Mods {}, .FindStep { back: false, geo })
+        v.on_key(.Enter, ui.Mods { shift: true }, .FindStep { back: true, geo })
+        v.on_key(.Down, ui.Mods {}, .FindStep { back: false, geo })
+        v.on_key(.Up, ui.Mods {}, .FindStep { back: true, geo })
+        v.on_key(.Escape, ui.Mods {}, .FindClose)
+        v.text("say", say, words)
+        ui.kit.button(mut v, "back", "Previous", small, .Dark, .FindStep { back: true, geo })
+        ui.kit.button(mut v, "next", "Next", small, .Dark, .FindStep { back: false, geo })
+        ui.kit.button(mut v, "case", "Match case", ui.kit.ButtonStyle { kind: if s.find.cased { .Secondary } else { .Ghost }, size: .Sm }, .Dark, .FindCase(geo))
+        ui.kit.button(mut v, "close", "Close", small, .Dark, .FindClose)
+    }
+}
+
+/// A box to type a search in, as wide as there's room for. Keys can be added to it afterwards.
+pub fn draw_query(mut v: ui.View<Msg>, label: str, field: ui.TextField, send: |move ui.FieldChange| -> Msg) {
+    let box = v.style(ui.Style {
+        pad: ui.Insets.xy(10.0, 6.0), radius: 6.0, focus_for: v.scope_id().child("query")
+        bg: .Some(rgb(0x0F0E10)), color: .Some(rgb(0xF4EFEA)), border_w: 1.0, border: .Some(rgb(0x3A343C))
+    })
+    v.text_field("query", label, field, ui.FieldSpec { h: .Fixed(30.0), style: box }, send)
+}

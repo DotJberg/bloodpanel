@@ -1,0 +1,191 @@
+namespace bloodpanel
+
+fn finding(mut s: Editor, word: str) {
+    s.find.open = true
+    s.find.field.set(word)
+    s.find_all()
+}
+
+fn step_find(mut s: Editor, back: bool) -> (u64, u64) {
+    s.on(.FindStep { back, geo: GEO }, mut ui.Cmds.new<Msg>())
+    (s.sel.start(), s.sel.end())
+}
+
+test "find goes through the matches, wraps around and follows edits" {
+    let s = Editor.open("x.txt", "One two\none TWO\nnone")
+    finding(mut s, "one")
+    assert s.find.hits == [(0, 3), (8, 11), (17, 20)]
+    assert step_find(mut s, false) == (0, 3)
+    assert step_find(mut s, false) == (8, 11)
+    assert step_find(mut s, false) == (17, 20)
+    assert step_find(mut s, false) == (0, 3)
+    assert step_find(mut s, true) == (17, 20)
+    s.on(.FindCase(GEO), mut ui.Cmds.new<Msg>())
+    assert s.find.hits == [(8, 11), (17, 20)]
+    s.sel = ui.doc.Selection { anchor: 0, caret: 0 }
+    typed(mut s, "one ")
+    assert !s.has_hits()
+    s.find_all()
+    assert s.find.hits == [(0, 3), (12, 15), (21, 24)]
+    s.on(.Key { key: .Escape, mods: ui.Mods {}, geo: GEO }, mut ui.Cmds.new<Msg>())
+    assert !s.find.open && !s.has_hits()
+}
+
+test "find goes to cells and into records" {
+    provide { std.sys.Host } {
+        let a = App.of(csv_of("name,note\nann,hi\nbob,\"a \"\"note\"\" here\"\nnote,x\n"))
+        finding(mut a.files[0], "note")
+        // The column's own name isn't a match.
+        assert a.files[0].find.hits.len() == 2
+        let cmds = ui.Cmds.new<Msg>()
+        a.on(.FindStep { back: false, geo: GEO }, mut cmds)
+        assert (a.files[0].data.row, a.files[0].data.col) == (1, 1)
+        a.on(.FindStep { back: false, geo: GEO }, mut cmds)
+        assert (a.files[0].data.row, a.files[0].data.col) == (2, 0)
+        a.on(.Show { view: .Record, geo: GEO }, mut cmds)
+        a.on(.FindStep { back: true, geo: GEO }, mut cmds)
+        a.ready()
+        assert a.files[0].data.row == 1
+        // The value, not the name of its column.
+        assert a.files[0].data.page[0].buf.text() == "name: bob\nnote: a \"note\" here"
+        assert a.files[0].data.page[0].sel.start() == 19
+        // A quote is doubled in the file.
+        finding(mut a.files[0], "a \"n")
+        assert a.files[0].find.hits.len() == 1
+    }
+}
+
+test "find in a record sees past the line breaks that were added to fit" {
+    provide { std.sys.Host } {
+        let long = std.text.repeat("word ", 40)
+        let s = Editor.open("x.jsonl", "{\"a\": 1}\n{\"text\": \"${long}the needle ${long}\"}\n")
+        s.find_data()
+        let a = App.of(move s)
+        finding(mut a.files[0], "word word")
+        a.on(.FindStep { back: false, geo: GEO }, mut ui.Cmds.new<Msg>())
+        a.ready()
+        assert a.files[0].data.row == 1
+        let page = a.files[0].data.page[0]
+        assert page.find.hits.len() == 40
+        for (from, end) in page.find.hits { assert page.taken(ui.doc.Selection { anchor: from, caret: end }) == "word word" }
+    }
+}
+
+test "a line and a column come off the end of a path" {
+    assert split_spot("a/b.rs:12:5") == ("a/b.rs", .Some((12, 5)))
+    assert split_spot("b.rs:12") == ("b.rs", .Some((12, 1)))
+    assert split_spot("b.rs") == ("b.rs", .None)
+    assert split_spot("b.rs:") == ("b.rs:", .None)
+    assert split_spot("1:2:3:4") == ("1:2", .Some((3, 4)))
+    assert split_spot(":4") == (":4", .None)
+    assert split_spot("") == ("", .None)
+    assert name_query(" b.rs: ") == ("b.rs", .None)
+    assert name_query("b.rs:12:") == ("b.rs", .Some((12, 1)))
+}
+
+test "the command line can name a file, a spot and a folder" {
+    let assert .Some(w) = wanted(["dir", "--goto", "a:3"])
+    assert (w.path, w.goto) == ("dir", "a:3")
+    assert wanted(["--goto", "a"]) is .Some(_)
+    let all: Vec<Vec<str>> = [[], ["--goto"], ["a", "b"], ["--what"], ["--screenshot", "x.png"]]
+    for bad in all { assert wanted(bad) is .None }
+}
+
+test "a goto opens the file there, and lines past the end go to the last one" {
+    provide { std.sys.Host, std.os.Libc } {
+        with_named("x:7", "one\ntwo h\u{E9}llo\nthree\n") { path =>
+            let assert .Ok(a) = open_wanted(Wanted { goto: "$path:2:7" })
+            assert a.files[0].sel.caret == 11
+            let assert .Ok(b) = open_wanted(Wanted { goto: path.clone() })
+            assert b.files[0].sel.caret == 0
+            let assert .Ok(c) = open_wanted(Wanted { goto: "$path:999999999999:1" })
+            assert c.files[0].sel.caret == 21
+        }?
+        with_named("x.csv", "a,b\n1,2\n3,4\n") { path =>
+            let assert .Ok(a) = open_wanted(Wanted { goto: "$path:3" })
+            assert a.files[0].data.view == .Table && a.files[0].data.row == 1
+            let assert .Ok(b) = open_wanted(Wanted { goto: "$path:1" })
+            assert b.files[0].data.view == .Text
+        }?
+    }
+}
+
+test "searching a folder finds lines, minds .gitignore and uses unsaved edits" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+        let temp = std.r#test.TempDir.with_prefix("bloodpanel")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let dir = std.sys.Fs.resolve(temp.path())?
+        std.sys.Fs.make_dir_all("$dir/sub")?
+        std.sys.Fs.make_dir_all("$dir/.git")?
+        std.sys.Fs.write_atomic("$dir/.gitignore", "skip\n")?
+        std.sys.Fs.write_atomic("$dir/skip", "needle")?
+        std.sys.Fs.write_atomic("$dir/a", "x\r\n  h\u{E9} Needle needle\r\nneedle")?
+        std.sys.Fs.write_atomic("$dir/binary", "needle\0")?
+        std.sys.Fs.write_atomic("$dir/open", "nothing")?
+        std.sys.Fs.write_atomic("$dir/sub/b", "${std.text.repeat("-", 1000)}needle")?
+        let files = files_under(dir)
+        files.sort()
+        assert files == [".gitignore", "a", "binary", "open", "sub/b"]
+        let ask = Ask { id: 1, query: "needle", cased: false, scope: .All, fresh: true, edited: [("open", "a needle here")] }
+        let found = search_files(dir, files, ask)
+        let said = ""
+        for p in found.spots {
+            assert std.text.lower(p.text[p.from..p.end]) == "needle"
+            said.push("${p.path}:${p.line}:${p.col} ")
+        }
+        assert said == "a:1:5 a:2:0 open:0:2 sub/b:0:1000 "
+        assert found.spots[0].text == "h\u{E9} Needle needle"
+        assert found.spots[3].text.len() < 100
+        // Opening one goes right to it, and leaves the word in the find bar.
+        let assert .Ok(a) = open_any(dir)
+        a.search.open = true
+        a.search.field.set("needle")
+        a.search.id = 1
+        found.first = true
+        a.on(.Answer(move found), mut ui.Cmds.new<Msg>())
+        let rows = a.search.rows()
+        assert rows.len() == 7
+        assert a.search.picked == 1
+        a.on(.SearchKey { key: .Down, h: 400.0 }, mut ui.Cmds.new<Msg>())
+        a.on(.SearchKey { key: .Down, h: 400.0 }, mut ui.Cmds.new<Msg>())
+        assert rows[a.search.picked] is .Spot(2)
+        a.on(.SearchPick { row: 1, geo: GEO }, mut ui.Cmds.new<Msg>())
+        let assert .Some(.Open { path, diff, geo, to }) = std.mem.take(mut a.todo)
+        a.show(path, diff, geo, to)
+        assert !a.search.open && a.files[0].find.open
+        assert a.files[0].buf.text()[a.files[0].sel.start()..a.files[0].sel.end()] == "Needle"
+    }
+}
+
+test "answers to an older question are ignored" {
+    let a = App { root: "/p" }
+    a.search.field.set("x")
+    a.ask(true)
+    a.search.field.set("xy")
+    a.ask(false)
+    let assert .Some(ask) = a.search.ask
+    // Nobody has answered the first one, so the files still have to be listed again.
+    assert ask.fresh && ask.query == "xy" && ask.id == 2
+    a.on(.Answer(Answer { id: 1, first: true, names: ["old"] }), mut ui.Cmds.new<Msg>())
+    assert a.search.names.is_empty() && a.search.busy
+    a.on(.Answer(Answer { id: 2, first: true, names: ["new"], done: true }), mut ui.Cmds.new<Msg>())
+    assert a.search.names == ["new"] && !a.search.busy
+}
+
+test "every line with a match is listed once, where it really is" (seed: u64, mut random: std.Tape) {
+    let parts: Vec<str> = ["ab", "a", "b", "\n", "\r\n", " ", "\u{E9}", "AB"]
+    let text = ""
+    for _ in 0..random.pick(40) { text.push(parts[random.pick(parts.len())]) }
+    let b = Buffer.new(text.clone(), "")
+    let found = spots_in("f", text, "ab", false)
+    let next: u64 = 0
+    for line in 0..b.lines() {
+        let whole = b.text()[b.starts[line]..b.line_end(line)]
+        let .Some(at) = seek_word(whole, "ab", false, 0) else { continue }
+        assert found[next].line == line
+        assert found[next].col == std.text.char_count(whole[0..at])
+        assert std.text.lower(found[next].text[found[next].from..found[next].end]) == "ab"
+        next += 1
+    }
+    assert next == found.len()
+}

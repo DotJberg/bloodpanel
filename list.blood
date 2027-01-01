@@ -57,7 +57,10 @@ pub fn draw_list(a: App, mut v: ui.View<Msg>, geo: Geo, width: f32) {
 
 /// Shortcuts that belong to the window, whichever part has the keyboard.
 pub fn window_key(key: ui.KeyIn, mods: ui.Mods) -> bool {
-    mods.cmd && (key == .Char { ch: 'b' } || (mods.shift && (key == .Char { ch: 'e' } || key == .Char { ch: 'E' })))
+    if key is .F { n: 3 } { return true }
+    let .Char { ch } = key else { return false }
+    if !mods.cmd { return false }
+    match ch { 'b' | 'f' | 'F' | 'g' | 'G' | 'p' => true, 'e' | 'E' => mods.shift, _ => false }
 }
 
 fn draw_row(a: App, row: Row, ix: u64, picked: bool, mut v: ui.View<Msg>, geo: Geo) {

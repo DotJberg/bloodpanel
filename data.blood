@@ -418,14 +418,19 @@ pub fn Editor.show_as(mut s: Editor, to: View, geo: Geo) {
     if s.data.view == .Text { return }
     s.data.waiting = false
     if was == .Text && !(s.data.source is .Parquet(_)) && s.data.count > 0 {
-        let (lo, hi) = (0u64, s.data.rows.len())
-        while hi - lo > 1 {
-            let mid = lo + (hi - lo) / 2
-            if s.data.rows[mid].0 <= s.sel.caret { lo = mid } else { hi = mid }
-        }
-        s.data.row = lo
+        s.data.row = s.data.row_at(s.sel.caret)
     }
     if to == .Table { s.data.pick(s.data.row, s.data.col, geo) }
+}
+
+/// The row that holds byte `at` of the text, or else the last one before it.
+pub fn Data.row_at(d: Data, at: u64) -> u64 {
+    let (lo, hi) = (0u64, d.rows.len())
+    while hi - lo > 1 {
+        let mid = lo + (hi - lo) / 2
+        if d.rows[mid].0 <= at { lo = mid } else { hi = mid }
+    }
+    lo
 }
 
 /// Goes to a row, with a little room above when it wasn't in view.
@@ -471,6 +476,7 @@ fn Editor.data_key(mut s: Editor, key: ui.KeyIn, mods: ui.Mods, geo: Geo) {
         .Escape => {
             if s.data.typed != "" { s.data.typed = "" }
             else if !(s.bar is .None) { s.bar = .None; s.closing = false }
+            else if s.find.open { s.find_close() }
             else if !table && s.data.is_table() { s.show_as(.Table, geo) }
         }
         .Enter => {

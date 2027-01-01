@@ -50,6 +50,8 @@ pub struct Layout {
     /// Where the pane starts, past the file list.
     x: f32
     header: f32
+    /// Height of the bar that finds text, when it's open.
+    find: f32
     gutter: f32
     /// Width of the column with the old version, when the two are side by side.
     old_w: f32
@@ -58,10 +60,11 @@ pub struct Layout {
 pub fn layout(a: App, w: f32, h: f32, cw: f32) -> Layout {
     let x = if a.list { std.num.clamp(a.list_w, LIST_MIN_W, std.num.max(w - MAIN_MIN_W, LIST_MIN_W)) } else { 0.0 }
     let pane = w - x
-    if a.at >= a.files.len() { return Layout { geo: Geo { w: pane, h, cw, wide: pane >= SIDE_BY_SIDE_W }, x, header: 0.0, gutter: 0.0, old_w: 0.0 } }
+    if a.search.open || a.at >= a.files.len() { return Layout { geo: Geo { w: pane, h, cw, wide: pane >= SIDE_BY_SIDE_W }, x, header: 0.0, find: 0.0, gutter: 0.0, old_w: 0.0 } }
     let s = a.files[a.at]
     let header = if a.root != "" || !(s.base is .None) || !s.conflicts.is_empty() || s.data.has_views() || (s.data.hidden && s.data.problems.len() > 0) { HEADER_H } else { 0.0 }
     let bar = if s.bar is .None && !s.has_strip() { 0.0 } else { BAR_H }
+    let find = if s.find.open { FIND_H } else { 0.0 }
     let wide = pane >= SIDE_BY_SIDE_W
     let old_w = if s.data.view == .Text && s.diffing && wide && !(s.base is .None) { std.f32.floor(pane / 2.0) } else { 0.0 }
     let gutter = match s.data.view {
@@ -69,7 +72,7 @@ pub fn layout(a: App, w: f32, h: f32, cw: f32) -> Layout {
         .Table => number_w(s.data.count, cw)
         .Record => PAD * 2.0
     }
-    Layout { geo: Geo { w: std.num.max(pane - old_w - gutter, 1.0), h: std.num.max(h - bar - header, LINE_H), cw, wide }, x, header, gutter, old_w }
+    Layout { geo: Geo { w: std.num.max(pane - old_w - gutter, 1.0), h: std.num.max(h - bar - header - find, LINE_H), cw, wide }, x, header, find, gutter, old_w }
 }
 
 /// Where the caret is in the window, so input methods can put their own popup next to it.
@@ -78,7 +81,7 @@ pub fn caret_rect(a: App, w: f32, h: f32, cw: f32) -> ui.Rect {
     let at = layout(a, w, h, cw)
     let s = a.files[a.at]
     let line = s.buf.line_of(s.sel.caret)
-    let y = (row_of(s.gaps(at.geo), line).to_f64() * LINE_H.to_f64() - s.top).to_f32() + at.header
+    let y = (row_of(s.gaps(at.geo), line).to_f64() * LINE_H.to_f64() - s.top).to_f32() + at.header + at.find
     ui.Rect.new(
         at.x + at.old_w + at.gutter + s.buf.col_of(line, s.sel.caret).to_f32() * cw - s.left.to_f32(),
         std.num.clamp(y, 0.0, h), 2.0, LINE_H)
@@ -91,9 +94,10 @@ pub fn draw(a: App, mut v: ui.View<Msg>) {
     v.row("root", ui.Box { h: .Fill, style: back }) { mut v =>
         if a.list { draw_list(a, mut v, at.geo, at.x) }
         v.col("main", ui.Box { h: .Fill }) { mut v =>
-            if a.at < a.files.len() {
+            if a.search.open { draw_search(a, mut v, at.geo) } else if a.at < a.files.len() {
                 let s = a.files[a.at]
                 if at.header > 0.0 { draw_header(s, a.short(s.path), mut v, at.geo) }
+                if s.find.open { draw_find(s, mut v, at.geo) }
                 match s.data.view {
                     .Text => draw_editor(s, mut v, at)
                     .Table => draw_table(s, mut v, at)
@@ -108,6 +112,15 @@ pub fn draw(a: App, mut v: ui.View<Msg>) {
     }
     v.key(.Char { ch: 'b' }, ui.Mods { cmd: true }, .ToggleList)
     v.key(.Char { ch: 'e' }, ui.Mods { cmd: true, shift: true }, .FocusList)
+    v.key(.Char { ch: 'p' }, ui.Mods { cmd: true }, .SearchOpen(.All))
+    v.key(.Char { ch: 'f' }, ui.Mods { cmd: true, shift: true }, .SearchOpen(.Text))
+    v.key(.Char { ch: 'f' }, ui.Mods { cmd: true }, .FindOpen)
+    for back in [false, true] {
+        v.key(.Char { ch: 'g' }, ui.Mods { cmd: true, shift: back }, .FindStep { back, geo: at.geo })
+        v.key(.F { n: 3 }, ui.Mods { shift: back }, .FindStep { back, geo: at.geo })
+    }
+    // Saving works from a search box too.
+    v.key(.Char { ch: 's' }, ui.Mods { cmd: true }, .Key { key: .Char { ch: 's' }, mods: ui.Mods { cmd: true }, geo: at.geo })
 }
 
 /// The file's name, how much changed, and the way into the diff.
@@ -259,6 +272,28 @@ fn spot(s: Editor, at: Layout, x: f32, row: u64, old: bool) -> (u64, u64) {
     let line = s.line_at(row, at.geo)
     let col = (x - at.old_w - at.gutter + s.left.to_f32()) / cw
     (s.buf.byte_at(line, col), s.buf.byte_at(line, col - 0.5))
+}
+
+/// A match, and a cell with the one just gone to.
+const HIT: u32 = 0x4E3F1A
+const HIT_HERE: u32 = 0x9A6B12
+
+fn draw_hits(s: Editor, line: u64, mut v: ui.View<Msg>, y: f32, left: f32, geo: Geo) {
+    let b = s.buf
+    let (start, stop) = (b.starts[line], b.line_end(line))
+    let (lo, hi) = (b.byte_at(line, left / geo.cw - 1.0), b.byte_at(line, (left + geo.w) / geo.cw + 1.0))
+    let i = first_hit(s.find.hits, lo)
+    while i < s.find.hits.len() && s.find.hits[i].0 < hi {
+        let (from, end) = s.find.hits[i]
+        let x0 = b.col_of(line, std.num.max(from, start)).to_f32() * geo.cw - left
+        let x1 = b.col_of(line, std.num.min(end, stop)).to_f32() * geo.cw - left
+        let here = from == s.sel.start() && end == s.sel.end()
+        // An outline, because gray comments can't be read on a brighter fill.
+        if here { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x0 - 2.0, y, x1 - x0 + 4.0, LINE_H), fill: rgb(0xF0B440) }) }
+        let inset: f32 = if here { 2.0 } else { 0.0 }
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x0, y + inset, x1 - x0, LINE_H - inset * 2.0), fill: rgb(HIT) })
+        i += 1
+    }
 }
 
 fn draw_selection(b: Buffer, sel: ui.doc.Selection, line: u64, mut v: ui.View<Msg>, y: f32, left: f32, geo: Geo) {
@@ -466,6 +501,7 @@ fn draw_code(s: Editor, mut v: ui.View<Msg>, geo: Geo, first: u64, end: u64, shi
         let start = b.starts[line]
         let stop = b.line_end(line)
         if !s.on_old { draw_selection(b, s.sel, line, mut v, y, left, geo) }
+        if s.has_hits() { draw_hits(s, line, mut v, y, left, geo) }
         if s.data.problem_at(line, false) is .Some(p) {
             let from = std.num.min(start + p.at, stop)
             let word = from

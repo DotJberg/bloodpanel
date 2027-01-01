@@ -1,0 +1,305 @@
+/// One box that searches the open folder for file names and text. No I/O: `seek.blood` does the
+/// looking on its own thread, and sends back what it finds.
+namespace bloodpanel
+
+/// What the box shows.
+@derive(Copy, Eq)
+pub enum Scope { All, Names, Text }
+
+/// How many file names show above the text when both do.
+priv const FEW_NAMES: u64 = 8
+
+/// A line of a file that matches.
+pub struct Spot {
+    /// From the open folder.
+    pub path: str
+    /// Both count from 0, and `col` in characters.
+    pub line: u64
+    pub col: u64
+    /// The line, or the part of it around the match, and where the match is in that.
+    pub text: str
+    pub from: u64
+    pub end: u64
+}
+
+/// A question for the background worker.
+pub struct Ask {
+    pub id: u64
+    pub query: str
+    pub cased: bool
+    pub scope: Scope
+    /// Files may have come or gone since the last question.
+    pub fresh: bool
+    /// Open files with unsaved edits, to search instead of what's on disk.
+    pub edited: Vec<(str, str)>
+}
+
+/// Part of an answer. The first part replaces the answer before it.
+pub struct Answer {
+    pub id: u64
+    pub first: bool = false
+    pub names: Vec<str> = []
+    pub spots: Vec<Spot> = []
+    pub done: bool = false
+    /// There are more matches than are worth listing.
+    pub more: bool = false
+    /// Files too big to search.
+    pub skipped: u64 = 0
+}
+
+pub struct Search {
+    pub open: bool = false
+    pub field: ui.TextField = ui.TextField {}
+    pub cased: bool = false
+    pub scope: Scope = .All
+    pub names: Vec<str> = []
+    pub spots: Vec<Spot> = []
+    pub id: u64 = 0
+    pub busy: bool = false
+    pub more: bool = false
+    pub skipped: u64 = 0
+    /// The row the keyboard is on.
+    pub picked: u64 = 0
+    pub top: f64 = 0.0
+    /// A question that hasn't been sent yet.
+    pub ask: Option<Ask> = .None
+}
+
+/// One row of the answer. Numbers point into `Search.names` and `Search.spots`.
+pub enum Found { Heading(str), Name(u64), File { first: u64, count: u64 }, Spot(u64) }
+
+/// Takes a line and a column off the end of `path:12:5`. Both count from 1.
+pub fn split_spot(text: str) -> (str, Option<(u64, u64)>) {
+    let numbers: Vec<u64> = []
+    let end = text.len()
+    for _ in 0..2 {
+        let at = end
+        while at > 0 && text.byte(at - 1) >= '0' && text.byte(at - 1) <= '9' { at -= 1 }
+        if at == end || at < 2 || text.byte(at - 1) != ':' { break }
+        let n: Option<u64> = try std.text.parse_u64(text[at..end])
+        let .Some(number) = n else { break }
+        numbers.push(number)
+        end = at - 1
+    }
+    let path = text[0..end].clone()
+    (move path, match numbers.len() { 0 => .None, 1 => .Some((numbers[0], 1)), _ => .Some((numbers[1], numbers[0])) })
+}
+
+/// The file name in a search, and the line to open it at. A colon at the end is a line number
+/// that hasn't been typed yet.
+pub fn name_query(query: str) -> (str, Option<(u64, u64)>) {
+    let text = query.trim()
+    split_spot(text[0..if text.len() > 1 && text.ends_with(":") { text.len() - 1 } else { text.len() }])
+}
+
+pub fn Search.rows(s: Search) -> Vec<Found> {
+    let out: Vec<Found> = []
+    if s.scope != .Text && s.names.len() > 0 {
+        out.push(.Heading(if s.field.value == "" { "Open files" } else { "Files" }))
+        for i in 0..if s.scope == .All { std.num.min(s.names.len(), FEW_NAMES) } else { s.names.len() } { out.push(.Name(i)) }
+    }
+    if s.scope == .Names { return out }
+    let i: u64 = 0
+    while i < s.spots.len() {
+        let end = i
+        while end < s.spots.len() && s.spots[end].path == s.spots[i].path { end += 1 }
+        out.push(.File { first: i, count: end - i })
+        for k in i..end { out.push(.Spot(k)) }
+        i = end
+    }
+    out
+}
+
+fn can_pick(row: Found) -> bool { row is .Name(_) || row is .Spot(_) }
+
+/// Asks again, because the question or the folder changed.
+pub fn App.ask(mut a: App, fresh: bool) {
+    let query = a.search.field.value.clone()
+    a.search.id += 1
+    if query.trim() == "" {
+        a.search.names.clear()
+        a.search.spots.clear()
+        for i in 0..a.files.len() { if i != a.at && a.files[i].path.starts_with("${a.root}/") { a.search.names.push(a.short(a.files[i].path)) } }
+        a.search.busy = false
+        a.search.more = false
+        a.search.skipped = 0
+        a.search.pick_first()
+        // Get the list of files ready before there's anything to look for.
+        if !fresh { return }
+    } else { a.search.busy = true }
+    let edited: Vec<(str, str)> = []
+    for f in a.files { if f.buf.dirty() && f.locked is .None { edited.push((a.short(f.path), f.buf.text().to_owned())) } }
+    // A question nobody has looked at yet can still be the one that asks for a fresh list.
+    let waiting = if a.search.ask is .Some(old) { old.fresh } else { false }
+    a.search.ask = .Some(Ask { id: a.search.id, query: move query, cased: a.search.cased, scope: a.search.scope, fresh: fresh || waiting, edited: move edited })
+}
+
+fn Search.pick_first(mut s: Search) {
+    let rows = s.rows()
+    s.top = 0.0
+    s.picked = 0
+    while s.picked < rows.len() && !can_pick(rows[s.picked]) { s.picked += 1 }
+}
+
+fn Search.take(mut s: Search, move news: Answer) {
+    if news.id != s.id || s.field.value.trim() == "" { return }
+    if news.first { s.names = move news.names; s.spots.clear(); s.skipped = 0 }
+    let none = !news.first && s.picked >= s.rows().len()
+    s.spots.append_move(move news.spots)
+    s.busy = !news.done
+    s.more = news.more
+    s.skipped += news.skipped
+    if news.first || none { s.pick_first() }
+}
+
+fn Search.key(mut s: Search, key: ui.KeyIn, h: f32) {
+    let rows = s.rows()
+    if rows.is_empty() { return }
+    let page = std.num.max((h / ROW_H).to_u64(), 2) - 1
+    let at = s.picked
+    let to = std.num.min(match key { .Up => at.saturating_sub(1), .Down => at + 1, .PageUp => at.saturating_sub(page), .PageDown => at + page, _ => at }, rows.len() - 1)
+    while to > 0 && to < at && !can_pick(rows[to]) { to -= 1 }
+    while to + 1 < rows.len() && !can_pick(rows[to]) { to += 1 }
+    if !can_pick(rows[to]) { to = at }
+    s.picked = to
+    let y = to.to_f64() * ROW_H.to_f64()
+    // Keep the heading above the first result in view.
+    let top = if to > 0 && !can_pick(rows[to - 1]) { y - ROW_H.to_f64() } else { y }
+    s.top = std.num.max(std.num.clamp(s.top, std.num.min(y + ROW_H.to_f64() - h.to_f64(), top), top), 0.0)
+}
+
+/// Opens a result.
+fn App.open_found(mut a: App, row: u64, geo: Geo) {
+    let rows = a.search.rows()
+    if row >= rows.len() { return }
+    let word = a.search.field.value.clone()
+    let (path, to) = match rows[row] {
+        .Name(i) => {
+            let (_, spot) = name_query(word)
+            let to: Option<Goto> = if spot is .Some((line, col)) { .Some(Goto { line: line.saturating_sub(1), col: col.saturating_sub(1) }) } else { .None }
+            (a.search.names[i].clone(), move to)
+        }
+        .Spot(i) => {
+            let p = a.search.spots[i]
+            (p.path.clone(), Option.Some(Goto { line: p.line, col: p.col, word: move word, cased: a.search.cased }))
+        }
+        _ => return
+    }
+    a.picked = ""
+    a.todo = .Some(.Open { path: "${a.root}/$path", diff: false, geo, to: move to })
+}
+
+/// Handles the box's messages. False when it's something else.
+pub fn App.search_on(mut a: App, msg: Msg, mut cmds: ui.Cmds<Msg>) -> bool {
+    match msg {
+        // There's only one file to search.
+        .SearchOpen(_) if a.root == "" => if a.at < a.files.len() { a.files[a.at].on(.FindOpen, mut cmds) }
+        .SearchOpen(scope) => {
+            a.search.scope = scope
+            a.search.open = true
+            a.search.field.select_all()
+            a.ask(true)
+            cmds.focus(SEARCH())
+        }
+        .SearchClose => { a.search.open = false; cmds.focus(EDITOR()) }
+        .SearchEdit(change) => {
+            let before = a.search.field.value.clone()
+            let _ = a.search.field.apply_change(change)
+            if a.search.field.value != before { a.ask(false) }
+        }
+        .SearchCase => { a.search.cased = !a.search.cased; a.ask(false); cmds.focus(SEARCH()) }
+        .SearchScope(scope) => { a.search.scope = scope; a.ask(false); cmds.focus(SEARCH()) }
+        .SearchKey { key, h } => a.search.key(key, h)
+        .SearchPick { row, geo } => { a.open_found(row, geo); cmds.focus(EDITOR()) }
+        .SearchWheel { dy, h } => {
+            let most = a.search.rows().len().to_f64() * ROW_H.to_f64() + ROW_H.to_f64() - h.to_f64()
+            a.search.top = std.num.clamp(a.search.top + dy.to_f64(), 0.0, std.num.max(most, 0.0))
+        }
+        .Answer(news) => a.search.take(news.clone())
+        _ => return false
+    }
+    true
+}
+
+// Drawing it.
+
+pub fn SEARCH() -> ui.Id { ui.key("root").child("main").child("search").child("query") }
+
+pub fn draw_search(a: App, mut v: ui.View<Msg>, geo: Geo) {
+    let s = a.search
+    let height = std.num.max(v.height() - FIND_H, ROW_H)
+    let look = v.style(ui.Style { bg: .Some(rgb(0x1D1A1E)), pad: ui.Insets.xy(PAD, 0.0), clip_children: true })
+    let quiet = v.style(ui.Style { color: .Some(rgb(0xB8B0AA)) })
+    let scopes: Vec<Scope> = [.All, .Names, .Text]
+    v.row("search", ui.Box { h: .Fixed(FIND_H), align: .Center, gap: 8.0, style: look }) { mut v =>
+        draw_query(mut v, "Search files and text", s.field) { move change => .SearchEdit(move change) }
+        v.on_key(.Enter, ui.Mods {}, .SearchPick { row: s.picked, geo })
+        v.on_key(.Escape, ui.Mods {}, .SearchClose)
+        v.on_key(.Down, ui.Mods {}, .SearchKey { key: .Down, h: height })
+        v.on_key(.Up, ui.Mods {}, .SearchKey { key: .Up, h: height })
+        v.on_key(.PageDown, ui.Mods {}, .SearchKey { key: .PageDown, h: height })
+        v.on_key(.PageUp, ui.Mods {}, .SearchKey { key: .PageUp, h: height })
+        v.text("say", s.said(), quiet)
+        ui.kit.button(mut v, "case", "Match case", ui.kit.ButtonStyle { kind: if s.cased { .Secondary } else { .Ghost }, size: .Sm }, .Dark, .SearchCase)
+        ui.kit.segments(mut v, "scope", ["All", "Files", "Text"], if s.scope == .All { 0 } else if s.scope == .Names { 1 } else { 2 }, 184.0, .Dark) { i => .SearchScope(scopes[i]) }
+    }
+    let rows = s.rows()
+    let clip = v.style(ui.Style { clip_children: true })
+    v.col("found", ui.Box { h: .Fill, style: clip }) { mut v =>
+        let first = std.num.min((s.top / ROW_H.to_f64()).to_u64(), rows.len())
+        let end = std.num.min(first + (height / ROW_H).to_u64() + 2, rows.len())
+        for i in first..end { draw_found(s, rows[i], i == s.picked, mut v, (i.to_f64() * ROW_H.to_f64() - s.top).to_f32(), geo) }
+        v.describe(ui.READ_ONLY, if s.picked < rows.len() { match rows[s.picked] { .Name(i) => s.names[i].clone(), .Spot(i) => "${s.spots[i].path}, line ${s.spots[i].line + 1}: ${s.spots[i].text}", _ => "" } } else { "" })
+    }
+    v.on_input_masked(ui.InputMask.of(.Wheel).union(ui.InputMask.pointer())) { move ev =>
+        match ev.kind {
+            .Down { button: .Left, .. } => {
+                let row = ((ev.y.to_f64() + s.top) / ROW_H.to_f64()).to_u64()
+                if row < rows.len() && can_pick(rows[row]) { .Send(.SearchPick { row, geo }) } else { .Take }
+            }
+            .Wheel { dy, precise, .. } => .Send(.SearchWheel { dy: dy * if precise { 1.0 } else { ROW_H * 3.0 }, h: height })
+            _ => .Pass
+        }
+    }
+}
+
+/// How the search is going, in a few words.
+fn Search.said(s: Search) -> str {
+    if s.field.value.trim() == "" { return "" }
+    let n = s.spots.len()
+    let left_out = if s.skipped > 0 { ". ${grouped(s.skipped)} too big to search" } else { "" }
+    if s.busy && n == 0 { return "Searching\u{2026}" }
+    if s.scope == .Names { return "${grouped(s.names.len())} ${if s.names.len() == 1 { "file" } else { "files" }}" }
+    if n == 0 { return if s.field.value.trim().len() < 2 { "Type more to search text" } else { "No text matches$left_out" } }
+    "${if s.more { "First " } else { "" }}${grouped(n)} ${if n == 1 { "line" } else { "lines" }}$left_out"
+}
+
+fn draw_found(s: Search, row: Found, picked: bool, mut v: ui.View<Msg>, y: f32, geo: Geo) {
+    let plain = ui.Font.sized(FONT_PT, ui.FACE_REGULAR)
+    let drop = (ROW_H - LINE_H) / 2.0
+    if picked { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, y, v.width(), ROW_H), fill: rgb(0x55303A) }) }
+    match row {
+        .Heading(text) => { let _ = v.paint_text(text, ui.PaintText { at: ui.Rect.new(PAD, y + drop, geo.w, LINE_H), color: rgb(0x918A85), font: ui.Font.sized(11.0, ui.FACE_MEDIUM) }) }
+        .Name(i) => { let _ = v.paint_text(s.names[i], ui.PaintText { at: ui.Rect.new(PAD * 2.0, y + drop, geo.w, LINE_H), color: rgb(0xF4EFEA), font: plain }) }
+        .File { first, count } => { let _ = v.paint_text("${s.spots[first].path}   ${grouped(count)}${if count == FILE_SPOTS { "+" } else { "" }}", ui.PaintText { at: ui.Rect.new(PAD, y + drop, geo.w, LINE_H), color: rgb(0xB8B0AA), font: ui.Font.sized(FONT_PT, ui.FACE_MEDIUM) }) }
+        .Spot(i) => {
+            let p = s.spots[i]
+            let gutter = 8.0 * geo.cw
+            let _ = v.paint_text("${p.line + 1}", ui.PaintText { at: ui.Rect.new(0.0, y + drop, gutter - PAD, LINE_H), color: rgb(0x918A85), font: ui.Font.aligned(FONT_PT, ui.FACE_MONO, .Right) })
+            let lexer = syntax.start(language_of(p.path))
+            let spans: Vec<syntax.Span> = []
+            syntax.lex_line(mut lexer, p.text, mut spans)
+            let (x0, x1) = (columns(p.text, 0, p.from, 0), columns(p.text, 0, p.end, 0))
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(gutter + x0.to_f32() * geo.cw, y + drop, (x1 - x0).to_f32() * geo.cw, LINE_H), fill: rgb(HIT) })
+            let col: u64 = 0
+            for span in spans { col = draw_span(p.text, mut v, span.start, span.end, col, y + drop, -gutter, geo.cw, ink(span.tone)) }
+        }
+    }
+}
+
+/// The column that byte `end` is at, when `from` is at column `col`.
+fn columns(text: str, from: u64, end: u64, col: u64) -> u64 {
+    let (i, c) = (from, col)
+    while i < end { let (next, w) = step(text, i, end, c); i = next; c += w }
+    c
+}
