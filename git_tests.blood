@@ -45,16 +45,6 @@ test "removed lines and new lines all get their own place" (seed: u64, mut rando
     check_rows(old, new, compare(old, new))
 }
 
-test "going from change to change wraps around" {
-    let hunks = compare("a\nb\nc\nd\n", "x\nb\nc\ny\n")
-    assert hunks.len() == 2
-    assert next_hunk(hunks, 0, false) == .Some(1)
-    assert next_hunk(hunks, 3, false) == .Some(0)
-    assert next_hunk(hunks, 3, true) == .Some(0)
-    assert next_hunk(hunks, 0, true) == .Some(1)
-    assert next_hunk([], 0, false) is .None
-}
-
 test "only the part of a line that differs is marked" {
     assert changed_part("let a = 1", "let b = 1") == .Some((4, 5, 5))
     assert changed_part("naïve é!", "naïve è!") == .Some((7, 9, 9))

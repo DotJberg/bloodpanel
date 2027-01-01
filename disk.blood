@@ -133,7 +133,7 @@ pub fn App.ready(mut a: App) needs { std.sys.Fs } {
     if std.mem.replace(mut a.files[a.at].find.send, false) {
         a.search.id += 1
         a.files[a.at].find.id = a.search.id
-        a.search.ask = .Some(Ask { id: a.search.id, query: a.files[a.at].find_word(), how: a.files[a.at].find.how, scope: .Text, fresh: false, file: a.files[a.at].path.clone() })
+        a.search.ask = .Some(Ask { id: a.search.id, query: a.files[a.at].find_word(), how: a.files[a.at].find.how, scope: .Text, fresh: false, root: a.root.clone(), file: a.files[a.at].path.clone() })
     }
     // Going back to text changes the layout, so look again.
     let geo = layout(a, a.w, a.h, a.cw).geo
@@ -224,9 +224,18 @@ fn Editor.picked_cell(mut s: Editor) -> str needs { std.sys.Fs } {
 pub fn open_any(path: str) -> Result<App, str> needs { std.sys.Fs } {
     let st = stat_real(path)
     if !(st is .Some(f) && f.kind is .Dir) { return .Ok(App.of(open(path)?)) }
-    let a = App { w: 1280.0, h: 800.0, root: std.sys.Fs.resolve(path) ?? return .Err("can't open $path"), list: true, at: NO_FILE }
-    a.items = list_folder(a.root, 0, a.unfolded)
+    let a = App { w: 1280.0, h: 800.0, at: NO_FILE }
+    a.open_folder(path)?
     .Ok(move a)
+}
+
+fn App.open_folder(mut a: App, path: str) -> Result<(), str> needs { std.sys.Fs } {
+    a.root = std.sys.Fs.resolve(path) ?? return .Err("can't open $path")
+    a.list = true
+    a.note = ""
+    a.starting = true
+    a.items = list_folder(a.root, 0, a.unfolded)
+    .Ok(())
 }
 
 /// A folder's files and folders, with the unfolded ones listed too. Folders come first.
@@ -256,39 +265,107 @@ fn list_folder(dir: str, depth: u64, unfolded: std.Set<str>) -> Vec<Item> needs 
 }
 
 /// Brings a file to the front, opening it if it isn't open yet.
-pub fn App.show(mut a: App, path: str, diff: bool, geo: Geo, to: Option<Goto> = .None) needs { std.sys.Fs } {
-    a.search.open = false
+fn App.bring(mut a: App, path: str) -> Result<(), str> needs { std.sys.Fs } {
     let was = a.tab_here()
     if a.file_at(path) is .Some(i) {
         a.at = i
         a.files[i].check_disk()
         a.files[i].check_head()
     } else {
-        match open(path) {
-            .Ok(file) => {
-                if file.stamp is .None { file.show_deleted() }
-                a.files.push(move file)
-                a.at = a.files.len() - 1
-            }
-            .Err(why) => {
-                if a.at < a.files.len() { a.files[a.at].bar = .Note("Couldn't open that file: $why.") } else { a.note = "Couldn't open that file: $why." }
-                return
-            }
-        }
+        let file = open(path)?
+        if file.stamp is .None { file.show_deleted() }
+        a.files.push(move file)
+        a.at = a.files.len() - 1
     }
+    a.search.open = false
     a.add_tab(was, false)
+    .Ok(())
+}
+
+/// Shows a file, with its changes when `diff` is set.
+pub fn App.show(mut a: App, path: str, diff: bool, geo: Geo, to: Option<Goto> = .None) needs { std.sys.Fs } {
+    if a.bring(path) is .Err(why) { a.search.open = false; a.say("Couldn't open that file: $why."); return }
     if to is .Some(spot) {
         if spot.word != "" { a.files[a.at].find.open = true }
         let room = layout(a, a.w, a.h, a.cw).geo
         a.files[a.at].goto(spot, room)
     }
     if diff { a.files[a.at].show_as(.Text, geo) }
-    if diff && a.files[a.at].conflicts.len() > 0 {
-        a.files[a.at].show_line(a.files[a.at].conflicts[0].start, 0, geo)
-    } else if diff && a.files[a.at].hunks.len() > 0 {
-        a.files[a.at].diffing = true
-        a.files[a.at].show_hunk(0, geo)
+    if diff && a.files[a.at].stops() > 0 { a.files[a.at].show_stop(0, geo) }
+}
+
+/// Shows the next or previous file that changed, around the end, at its first or last change.
+fn App.next_file(mut a: App, back: bool, geo: Geo) needs { std.sys.Fs } {
+    let order = a.in_order()
+    let n = order.len()
+    let here = if a.at < a.files.len() { a.files[a.at].path.clone() } else { "" }
+    let at = a.place_in(order)
+    // Git no longer lists this one, so the next file is now where this one was.
+    let gap = if a.left_off is .Some((path, i)) && path == here { std.num.min(i, n) } else { 0 }
+    let skipped = ""
+    for k in 1..n + 1 {
+        let i = if at is .Some(i) { if back { i + n - k } else { i + k } } else if back { gap + n - k } else { gap + k - 1 }
+        let path = a.changes[order[i % n]].path.clone()
+        if a.bring(path) is .Err(why) { if skipped == "" { skipped = "Skipped ${a.short(path)}: $why." }; continue }
+        a.show(path, true, geo)
+        let last = a.files[a.at].stops()
+        if back && last > 0 { a.files[a.at].show_stop(last - 1, geo) }
+        if skipped != "" { a.say(skipped) }
+        a.picked = ""
+        if a.side == .Changes { a.list_to(a.picked_row(a.rows()), list_h(a.h)) }
+        return
     }
+    if skipped != "" { a.say(skipped) }
+    // There's only this file, so start over in it.
+    let m = if a.at < a.files.len() { a.files[a.at].stops() } else { 0 }
+    if m > 0 { a.files[a.at].show_stop(if back { m - 1 } else { 0 }, geo) }
+}
+
+/// Opens a file or a folder from anywhere. A folder gets this window if it's still empty.
+fn App.take(mut a: App, path: str, geo: Geo) needs { std.sys.Fs } {
+    let st = stat_real(path)
+    let full: str = std.sys.Fs.resolve(path) ?? path.clone()
+    if st is .Some(f) && f.kind is .Dir {
+        if a.root != "" || a.files.len() > 0 { a.launch = move full; return }
+        if a.open_folder(path) is .Err(why) { a.say("$why."); return }
+        a.remember("$full/")
+    } else if st is .Some(f) && f.kind is .File {
+        // It may be open under another name already, and two copies could each have their own edits.
+        let name = full.clone()
+        for file in a.files { let real: str = std.sys.Fs.resolve(file.path) ?? continue; if real == full { name = file.path.clone() } }
+        a.show(name, false, geo)
+        a.remember(full)
+    } else {
+        a.say("There's nothing at $path any more.")
+        let i: u64 = 0
+        while i < a.recent.len() { if a.recent[i] == path || a.recent[i] == "$path/" { a.recent.remove(i) catch { std.NotFound { .. } => return } } else { i += 1 } }
+    }
+}
+
+/// How many files and folders the first screen remembers.
+const MOST_RECENT: u64 = 8
+
+/// Puts a path at the top of the recent ones, for the next time BloodPanel starts without one.
+pub fn App.remember(mut a: App, path: str) needs { std.sys.Fs } {
+    if a.settings == "" || path.contains("\n") { return }
+    // Other windows add to it too.
+    a.read_recent()
+    let list: Vec<str> = [path.clone()]
+    for old in a.recent { if old != path && list.len() < MOST_RECENT { list.push(old.clone()) } }
+    a.recent = move list
+    let text = ""
+    for p in a.recent { text.push("$p\n") }
+    let dir: str = std.path.parent(a.settings) ?? return
+    // It's only a convenience, so it isn't worth a message when it can't be saved.
+    let _ = (try std.sys.Fs.make_dir_all(dir)) is .Ok(_) && (try std.sys.Fs.write_atomic("$dir/recent", text)) is .Ok(_)
+}
+
+fn App.read_recent(mut a: App) needs { std.sys.Fs } {
+    let dir: str = std.path.parent(a.settings) ?? return
+    let read: Option<Vec<u8>> = try std.sys.Fs.read("$dir/recent")
+    a.recent.clear()
+    let .Some(bytes) = read else { return }
+    for line in std.text.from_utf8_lossy(bytes).split("\n") { if line.starts_with("/") && a.recent.len() < MOST_RECENT { a.recent.push(line.clone()) } }
 }
 
 /// Opens a file that a page links to, and remembers the way back.
@@ -474,8 +551,10 @@ fn App.save_more(mut a: App) -> bool needs { std.sys.Fs, std.os.Libc } {
 /// Reads the settings from last time, and what the Mac is set to. `home` is the person's own folder.
 // ponytail: only knows where macOS keeps these, add the folders for Windows and Linux when they're supported
 pub fn App.read_settings(mut a: App, home: str) needs { std.sys.Fs } {
+    a.home = home.clone()
     a.mac_prefs = "$home/Library/Preferences/.GlobalPreferences.plist"
     a.settings = "$home/Library/Application Support/BloodPanel/settings.json"
+    a.read_recent()
     let saved: Option<Vec<u8>> = try std.sys.Fs.read(a.settings)
     if saved is .Some(bytes) {
         let text = std.text.from_utf8_lossy(bytes)
@@ -511,6 +590,8 @@ pub fn App.perform(mut a: App, mut cmds: ui.Cmds<Msg>, host: u64) needs { ui.Win
     match std.mem.take(mut a.todo) {
         .Some(.Open { path, diff, geo, to }) => a.show(path, diff, geo, to)
         .Some(.Follow { path, part, geo, to }) => a.show_link(path, part, geo, to)
+        .Some(.NextFile { back, geo }) => a.next_file(back, geo)
+        .Some(.Take { path, geo }) => a.take(path, geo)
         .Some(.List) => a.items = list_folder(a.root, 0, a.unfolded)
         .Some(.Swap) => a.swap_ticked()
         .Some(.SaveAll(closing)) => if a.save_all(closing) { a.close_next(mut cmds) }
@@ -540,7 +621,7 @@ fn Editor.perform(mut s: Editor, host: u64) needs { ui.WindowHost, std.sys.Fs, s
         .CheckDisk => { s.check_disk(); s.check_head() }
         .Reload => s.reload()
         .KeepMine => { s.stamp = stamp_of(s.path); s.buf.mark_unsaved() }
-        .Open { .. } | .Follow { .. } | .List | .Swap | .SaveAll(_) | .SaveMore | .SaveSettings | .LookAround => ()
+        .Open { .. } | .Follow { .. } | .NextFile { .. } | .Take { .. } | .List | .Swap | .SaveAll(_) | .SaveMore | .SaveSettings | .LookAround => ()
     }
     s.compare()
 }

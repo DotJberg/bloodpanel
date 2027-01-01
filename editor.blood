@@ -22,6 +22,10 @@ pub enum Todo {
     Open { path: str, diff: bool, geo: Geo, to: Option<Goto> = .None }
     /// The same for a file that a page links to, which may not be there. `part` is a heading in it.
     Follow { path: str, part: str, geo: Geo, to: Option<Goto> }
+    /// Show the next or previous file that changed.
+    NextFile { back: bool, geo: Geo }
+    /// Open a file or a folder that someone chose, from anywhere.
+    Take { path: str, geo: Geo }
     /// Replace the ticked lines in the folder.
     Swap
     SaveAll(bool)
@@ -117,10 +121,14 @@ pub enum Msg {
     KeepMine
     Dismiss
     ToggleDiff(Geo)
+    /// The next or previous change, in this file or in the next one that changed.
     NextChange { back: bool, geo: Geo }
     /// Puts the old lines back in place of a change.
     Revert { hunk: u64, geo: Geo }
     Resolve { keep: Keep, geo: Geo }
+    /// Asks for a file or a folder, and the answer.
+    Choose(Pick)
+    Take { path: str, geo: Geo }
     /// A click in the file list.
     Open { path: str, diff: bool, geo: Geo }
     Fold(str)
@@ -322,16 +330,52 @@ fn Editor.resolve(mut s: Editor, keep: Keep, geo: Geo) {
     } else { s.show_line(s.conflicts[s.conflict()].start, 0, geo) }
 }
 
-/// Goes to the next or previous conflict, or change when there are no conflicts.
-fn Editor.next_change(mut s: Editor, back: bool, geo: Geo) {
-    s.compare()
+/// How many conflicts there are to go through, or changes when there are no conflicts.
+pub fn Editor.stops(s: Editor) -> u64 { if s.conflicts.len() > 0 { s.conflicts.len() } else { s.hunks.len() } }
+
+/// Where the caret goes for one of them. That's the end of the file for lines removed from its end.
+fn Editor.stop_at(s: Editor, i: u64) -> u64 { s.buf.start_of(if s.conflicts.len() > 0 { s.conflicts[i].start } else { s.hunks[i].new }) }
+
+/// The one the caret is on.
+pub fn Editor.stop_here(s: Editor) -> Option<u64> {
     let line = s.buf.line_of(s.sel.caret)
-    let n = s.conflicts.len()
-    if n > 0 {
+    if s.conflicts.len() > 0 {
         let i = s.conflict()
-        let to = if back { (i + n - 1) % n } else if s.conflicts[i].start <= line && line <= s.conflicts[i].end { (i + 1) % n } else { i }
-        s.show_line(s.conflicts[to].start, 0, geo)
-    } else if next_hunk(s.hunks, line, back) is .Some(hunk) { s.show_hunk(hunk, geo) }
+        return if s.conflicts[i].start <= line && line <= s.conflicts[i].end { .Some(i) } else { .None }
+    }
+    let n = s.hunks.len()
+    if n > 0 && s.hunks[n - 1].new >= s.buf.lines() && s.sel.caret == s.buf.len() { return .Some(n - 1) }
+    hunk_near(s.hunks, line)
+}
+
+fn Editor.show_stop(mut s: Editor, i: u64, geo: Geo) {
+    if s.conflicts.len() > 0 { s.show_line(s.conflicts[i].start, 0, geo); return }
+    s.diffing = true
+    s.show_hunk(i, geo)
+}
+
+/// Goes to the next or previous conflict, or change when there are no conflicts. False when there
+/// are no more that way.
+fn Editor.next_change(mut s: Editor, back: bool, geo: Geo) -> bool {
+    s.compare()
+    let n = s.stops()
+    if n == 0 { return false }
+    // The first time, show the one the caret is already on.
+    let shown = s.data.view == .Text && (s.diffing || s.conflicts.len() > 0)
+    s.show_as(.Text, geo)
+    if !shown && s.stop_here() is .Some(i) { s.show_stop(i, geo); return true }
+    let at = s.sel.caret
+    let i: u64 = 0
+    if back {
+        while i < n && s.stop_at(i) < at { i += 1 }
+        if i == 0 { return false }
+        i -= 1
+    } else {
+        while i < n && s.stop_at(i) <= at { i += 1 }
+        if i == n { return false }
+    }
+    s.show_stop(i, geo)
+    true
 }
 
 fn Editor.toggle_diff(mut s: Editor, geo: Geo) {
@@ -347,7 +391,10 @@ fn Editor.toggle_diff(mut s: Editor, geo: Geo) {
 
 /// Puts the caret on a hunk and scrolls it into view with a little room above.
 pub fn Editor.show_hunk(mut s: Editor, hunk: u64, geo: Geo) {
-    s.show_line(std.num.min(s.hunks[hunk].new, s.buf.lines() - 1), if s.diffing && !geo.wide { s.hunks[hunk].old_n } else { 0 }, geo)
+    let h = s.hunks[hunk]
+    let last = s.buf.lines() - 1
+    s.show_line(std.num.min(h.new, last), if s.diffing && !geo.wide && h.new <= last { h.old_n } else { 0 }, geo)
+    if h.new > last { s.move_to(s.buf.len(), false) }
 }
 
 /// Puts the caret on `line` and scrolls so it's near the top, below `above` rows that matter too.
@@ -598,7 +645,6 @@ fn Editor.key(mut s: Editor, key: ui.KeyIn, mods: ui.Mods, geo: Geo) {
     let vertical = false
     match key {
         .F { n } => {
-            if n == 7 { s.next_change(shift, geo) }
             if n == 8 { s.next_problem(geo) }
             return
         }
@@ -690,10 +736,6 @@ pub fn Editor.on(mut s: Editor, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .KeepMine => { s.bar = .None; s.todo = .Some(.KeepMine); cmds.focus(EDITOR()) }
         .Dismiss => { s.bar = .None; s.closing = .Nothing; cmds.focus(EDITOR()) }
         .ToggleDiff(geo) => { s.toggle_diff(geo); cmds.focus(EDITOR()) }
-        .NextChange { back, geo } => {
-            s.next_change(back, geo)
-            cmds.focus(EDITOR())
-        }
         .Revert { hunk, geo } => { s.revert(hunk, geo); cmds.focus(EDITOR()) }
         .Resolve { keep, geo } => { s.resolve(keep, geo); cmds.focus(EDITOR()) }
         // The rest are for the whole window.

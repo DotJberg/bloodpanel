@@ -145,17 +145,6 @@ pub fn old_line(hunks: [Hunk], place: Place) -> Option<u64> {
     }
 }
 
-/// The hunk to visit after (or before) `line`, going around at the ends.
-pub fn next_hunk(hunks: [Hunk], line: u64, back: bool) -> Option<u64> {
-    if hunks.len == 0 { return .None }
-    if back {
-        for i in 0..hunks.len { if hunks[hunks.len - 1 - i].new < line { return .Some(hunks.len - 1 - i) } }
-        return .Some(hunks.len - 1)
-    }
-    let n = hunks_up_to(hunks, line)
-    .Some(if n < hunks.len { n } else { 0 })
-}
-
 /// The bytes that differ between two versions of a line: `from..old_end` became `from..new_end`.
 /// Nothing when so little is shared that marking the whole line says it better.
 pub fn changed_part(old: str, new: str) -> Option<(u64, u64, u64)> {

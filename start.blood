@@ -1,0 +1,59 @@
+/// What shows when no file is open: the first screen, and the room beside the file list. No I/O.
+namespace bloodpanel
+
+const START_W: f32 = 460.0
+
+/// What has the keyboard on the first screen: the newest folder or file, or else the main button.
+fn App.start_id(a: App) -> ui.Id {
+    let start = ui.key("root").child("all").child("body").child("main").child("start")
+    if a.recent.is_empty() { start.child("open").child("folder") } else { start.child("recent").index(0) }
+}
+
+/// BloodPanel was started without a file or a folder.
+fn draw_start(a: App, mut v: ui.View<Msg>, hue: Hues, geo: Geo) {
+    v.col("start", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 20.0, pad: ui.Insets { left: 24.0, right: 24.0, bottom: TITLE_H, specified: true } }) { mut v =>
+        v.text("title", "BloodPanel", v.style(ui.Style { color: .Some(rgb(hue.text)), font: ui.Font.sized(26.0, ui.FACE_SEMIBOLD) }))
+        v.row("open", ui.Box { w: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+            button(mut v, hue, "folder", "Open folder\u{2026}", .Main, .Choose(.Folder))
+            button(mut v, hue, "file", "Open file\u{2026}", .Plain, .Choose(.File))
+        }
+        if a.note != "" { v.text("note", a.note, v.style(ui.Style { color: .Some(rgb(hue.warn)) })) }
+        if a.recent.is_empty() { return }
+        v.col("recent", ui.Box { w: .Fixed(std.num.min(START_W, geo.w - 48.0)), gap: 2.0 }) { mut v =>
+            v.row("head", ui.Box { h: .Fixed(ROW_H), pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+                v.text("text", "Recent", v.style(ui.Style { color: .Some(rgb(hue.quiet)), font: ui.Font.sized(11.0, ui.FACE_SEMIBOLD) }))
+            }
+            for i in 0..a.recent.len() {
+                let folder = a.recent[i].ends_with("/")
+                let path = if folder { a.recent[i][0..a.recent[i].len() - 1].clone() } else { a.recent[i].clone() }
+                let shown = if a.home != "" && path.starts_with("${a.home}/") { "~${path[a.home.len()..path.len()]}" } else { path.clone() }
+                let look = v.style(ui.Style { hover_bg: .Some(rgb(hue.hover)), radius: 6.0, clip_children: true })
+                v.row_ix(i, ui.Box { h: .Fixed(28.0), align: .Center, gap: 8.0, pad: ui.Insets.xy(8.0, 0.0), style: look }) { mut v =>
+                    v.on_click(.Take { path: path.clone(), geo })
+                    if folder { picture(mut v, hue, "kind", "folder", ICON_W, 12.0, rgb(hue.soft)); v.decorative() } else { draw_icon(mut v, hue, std.path.file_name(path) ?? "") }
+                    v.text("name", std.path.file_name(path) ?? path.clone(), v.style(ui.Style { color: .Some(rgb(hue.text)) }))
+                    draw_line_of(mut v, "dir", std.path.parent(shown) ?? "", 11.5, hue.quiet)
+                }
+            }
+        }
+    }
+}
+
+/// A folder is open, but no file.
+fn draw_empty(a: App, mut v: ui.View<Msg>, hue: Hues) {
+    v.col("empty", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 10.0, pad: ui.Insets { bottom: HEADER_H, specified: true } }) { mut v =>
+        // Git's answer, which comes in a moment, may open one.
+        if a.starting { return }
+        v.text("note", if a.note == "" { "Choose a file to read." } else { a.note.clone() }, v.style(ui.Style { color: .Some(rgb(hue.soft)) }))
+        v.col("keys", ui.Box { w: .Fixed(230.0), gap: 4.0 }) { mut v =>
+            let words = v.style(ui.Style { color: .Some(rgb(hue.quiet)), font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
+            for (key, what) in [("\u{2318}P", "Find a file or text"), ("F7", "Go through the changes"), ("\u{2318}O", "Open something else")] {
+                if key == "F7" && a.changes.is_empty() { continue }
+                v.row(key, ui.Box { align: .Center }) { mut v =>
+                    v.text_box("what", what, .Fill, .Hug, words)
+                    v.text("key", key, words)
+                }
+            }
+        }
+    }
+}

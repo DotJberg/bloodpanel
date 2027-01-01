@@ -25,6 +25,10 @@ pub struct Saving { pub files: Vec<str> = [], pub at: u64 = 0, pub failed: Vec<s
 @derive(Copy, Eq)
 pub enum Side { Files, Changes }
 
+/// What to ask for. Only macOS can ask for either one.
+@derive(Copy, Eq)
+pub enum Pick { File, Folder, Either }
+
 /// `App.at` when nothing is open.
 pub const NO_FILE: u64 = 0xFFFF_FFFF
 
@@ -50,8 +54,19 @@ pub struct App {
     pub pictures: std.Map<str, Picture> = std.Map.new()
     pub pictures_rev: u64 = 0
     pub orders: Vec<Order> = []
-    /// Shown in place of the text while no file is open.
-    pub note: str = "Choose a file to read."
+    /// Shown while no file is open. Empty when there's nothing to say.
+    pub note: str = ""
+    /// A folder that has just been opened, and Git hasn't answered yet.
+    pub starting: bool = false
+    /// The last file on screen that Git listed, and its place in the list, to go on from there
+    /// once it's been put back the way it was.
+    pub left_off: Option<(str, u64)> = .None
+    /// Left for the main loop: what to ask for, and a folder for a new window.
+    pub pick: Option<Pick> = .None
+    pub launch: str = ""
+    /// What was opened lately, newest first. Folders end in a slash.
+    pub recent: Vec<str> = []
+    pub home: str = ""
     pub list: bool = false
     pub side: Side = .Files
     pub theme: Theme = .System
@@ -104,6 +119,23 @@ pub fn App.short(a: App, path: str) -> str {
     if a.root != "" && std.path.is_under_in(.Posix, path, a.root) { std.path.relative(a.root, path) } else { path.clone() }
 }
 
+/// The groups that changed files are listed in, and the letters in each.
+const GROUPS: [(str, str); 4] = [("In conflict", "!"), ("Changed", "M"), ("New", "AU"), ("Deleted", "D")]
+
+/// `App.changes` in the order they're listed.
+pub fn App.in_order(a: App) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for (_, letters) in GROUPS { for i in 0..a.changes.len() { if letters.contains(a.changes[i].letter) { out.push(i) } } }
+    out
+}
+
+/// Where the file on screen is in that order.
+pub fn App.place_in(a: App, order: [u64]) -> Option<u64> {
+    if a.at >= a.files.len() { return .None }
+    for i in 0..order.len { if a.changes[order[i]].path == a.files[a.at].path { return .Some(i) } }
+    .None
+}
+
 /// Every row of the list, top to bottom.
 pub fn App.rows(a: App) -> Vec<Row> {
     let out: Vec<Row> = []
@@ -120,7 +152,7 @@ pub fn App.rows(a: App) -> Vec<Row> {
         if out.is_empty() { out.push(.Heading("This folder is empty")) }
         return out
     }
-    for (name, letters) in [("In conflict", "!"), ("Changed", "M"), ("New", "AU"), ("Deleted", "D")] {
+    for (name, letters) in GROUPS {
         let first = true
         for i in 0..a.changes.len() {
             if !letters.contains(a.changes[i].letter) { continue }
@@ -202,6 +234,11 @@ fn App.list_key(mut a: App, key: ui.KeyIn, geo: Geo, h: f32, mut cmds: ui.Cmds<M
     while to + 1 < rows.len() && rows[to] is .Heading(_) { to += 1 }
     if rows[to] is .Heading(_) { to = at }
     a.picked = a.row_key(rows[to])
+    a.list_to(to, h)
+}
+
+/// Scrolls the list as little as it takes to show a row.
+fn App.list_to(mut a: App, to: u64, h: f32) {
     let y = to.to_f64() * ROW_H.to_f64()
     // Keep the heading above the first file in view.
     let top = if to == 1 { 0.0 } else { y }
@@ -230,6 +267,7 @@ pub fn App.close_next(mut a: App, mut cmds: ui.Cmds<Msg>) {
 }
 
 fn App.refresh(mut a: App, move found: Fresh) {
+    if a.place_in(a.in_order()) is .Some(i) { a.left_off = .Some((a.files[a.at].path.clone(), i)) }
     a.changes = move found.changes
     a.branch = move found.branch
     a.git_failed = found.failed
@@ -283,6 +321,9 @@ fn unescape(text: str) -> str {
 /// What has the keyboard when the file list doesn't.
 fn App.main_id(a: App) -> ui.Id { if a.search.open { SEARCH() } else { EDITOR() } }
 
+/// What has the keyboard while no file is open.
+fn App.idle_id(a: App) -> ui.Id { if a.list { LIST() } else { a.start_id() } }
+
 pub fn App.on(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     if a.search_on(msg, mut cmds) || a.tabs_on(msg, mut cmds) || a.settings_on(msg, mut cmds) { return }
     match move msg {
@@ -300,13 +341,25 @@ pub fn App.on(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .FocusOn(id) => cmds.focus(id)
         .TabCloseHere => cmds.quit()
         .Pictured { from, picture } => { a.pictures.insert(from.clone(), picture); a.pictures_rev += 1 }
-        .Focus => cmds.focus(if a.list && a.files.is_empty() { LIST() } else { EDITOR() })
+        .Focus => cmds.focus(if a.files.is_empty() { a.idle_id() } else { EDITOR() })
         .Open { path, diff, geo } => {
             a.picked = "${if diff { "c" } else { "f" }}$path"
             a.back.clear()
             // A second click keeps the tab.
             if a.at < a.files.len() && a.files[a.at].path == path && a.preview == path && !a.search.open { a.preview = "" }
             a.todo = .Some(.Open { path: move path, diff, geo })
+            cmds.focus(EDITOR())
+        }
+        .NextChange { back, geo } => {
+            a.search.open = false
+            a.back.clear()
+            cmds.focus(EDITOR())
+            if a.at < a.files.len() && a.files[a.at].next_change(back, geo) { return }
+            a.todo = .Some(.NextFile { back, geo })
+        }
+        .Choose(pick) => a.pick = .Some(pick)
+        .Take { path, geo } => {
+            a.todo = .Some(.Take { path: move path, geo })
             cmds.focus(EDITOR())
         }
         .Follow { link, geo } => if a.at < a.files.len() {
@@ -356,6 +409,14 @@ pub fn App.on(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Fresh(found) => {
             a.refresh(move found)
             a.todo = .Some(.List)
+            // Start with what changed, unless someone has already gone somewhere.
+            if std.mem.take(mut a.starting) && a.at >= a.files.len() && a.picked == "" && !a.search.open && !a.choosing {
+                if a.changes.is_empty() { cmds.focus(a.idle_id()) } else {
+                    a.side = .Changes
+                    a.todo = .Some(.NextFile { back: false, geo: layout(a, a.w, a.h, a.cw).geo })
+                    cmds.focus(EDITOR())
+                }
+            }
             // The file on screen may be one of those that changed.
             if a.at < a.files.len() { a.files[a.at].on(.Tick, mut cmds) }
         }

@@ -5,12 +5,17 @@ pub const FONT_PT: f32 = 13.0
 const PAD: f32 = 12.0
 const BAR_H: f32 = 44.0
 const HEADER_H: f32 = 40.0
+/// Height of the names above the two versions of a file.
+const SIDES_H: f32 = 22.0
 /// The strip with the window's own buttons. macOS moves the window when it's dragged here, and holds
 /// clicks back to tell the two apart, so nothing in it can be clicked.
 pub const TITLE_H: f32 = 32.0
 /// Limits for dragging the edge of the file list.
 const LIST_MIN_W: f32 = 140.0
 const MAIN_MIN_W: f32 = 400.0
+/// Room in the header for everything, and for whole words.
+const ROOMY_W: f32 = 650.0
+const TIGHT_W: f32 = 430.0
 /// Extra room beside the line numbers for the revert buttons, while changes show.
 const REVERT_W: f32 = 20.0
 /// Below this width the two versions of a file go in one column instead of side by side.
@@ -38,6 +43,8 @@ pub struct Layout {
     /// Height of the bar that finds text, when it's open.
     find: f32
     gutter: f32
+    /// Height of the names above the two versions, when they're side by side.
+    sides: f32
     /// Width of the column with the old version, when the two are side by side.
     old_w: f32
 }
@@ -47,7 +54,7 @@ pub fn layout(a: App, w: f32, tall: f32, cw: f32) -> Layout {
     let h = std.num.max(tall - TITLE_H - tabs, 1.0)
     let x = if a.list { std.num.clamp(a.list_w, LIST_MIN_W, std.num.max(w - MAIN_MIN_W, LIST_MIN_W)) } else { 0.0 }
     let pane = w - x
-    if a.search.open || a.at >= a.files.len() { return Layout { geo: Geo { w: pane, h, cw, wide: pane >= SIDE_BY_SIDE_W }, x, pane, tabs, header: 0.0, find: 0.0, gutter: 0.0, old_w: 0.0 } }
+    if a.search.open || a.at >= a.files.len() { return Layout { geo: Geo { w: pane, h, cw, wide: pane >= SIDE_BY_SIDE_W }, x, pane, tabs, header: 0.0, find: 0.0, gutter: 0.0, sides: 0.0, old_w: 0.0 } }
     let s = a.files[a.at]
     let header = if a.root != "" || a.back.len() > 0 || !(s.base is .None) || !s.conflicts.is_empty() || s.data.has_views() || (s.data.hidden && s.data.problems.len() > 0) { HEADER_H } else { 0.0 }
     let bar = if s.bar is .None && !s.has_strip() { 0.0 } else { BAR_H }
@@ -60,7 +67,8 @@ pub fn layout(a: App, w: f32, tall: f32, cw: f32) -> Layout {
         .Record => PAD * 2.0
         .Page => 0.0
     }
-    Layout { geo: Geo { w: std.num.max(pane - old_w - gutter, 1.0), h: std.num.max(h - bar - header - find, LINE_H), cw, wide }, x, pane, tabs, header, find, gutter, old_w }
+    let sides = if old_w > 0.0 { SIDES_H } else { 0.0 }
+    Layout { geo: Geo { w: std.num.max(pane - old_w - gutter, 1.0), h: std.num.max(h - bar - header - find - sides, LINE_H), cw, wide }, x, pane, tabs, header, find, gutter, sides, old_w }
 }
 
 /// Where the caret is in the window, so input methods can put their own popup next to it.
@@ -69,7 +77,7 @@ pub fn caret_rect(a: App, w: f32, h: f32, cw: f32) -> ui.Rect {
     let at = layout(a, w, h, cw)
     let s = a.files[a.at]
     let line = s.buf.line_of(s.sel.caret)
-    let y = (row_of(s.gaps(at.geo), line).to_f64() * LINE_H.to_f64() - s.top).to_f32() + TITLE_H + at.tabs + at.header + at.find
+    let y = (row_of(s.gaps(at.geo), line).to_f64() * LINE_H.to_f64() - s.top).to_f32() + TITLE_H + at.tabs + at.header + at.find + at.sides
     ui.Rect.new(
         at.x + at.old_w + at.gutter + s.buf.col_of(line, s.sel.caret).to_f32() * cw - s.left.to_f32(),
         std.num.clamp(y, 0.0, h), 2.0, LINE_H)
@@ -86,7 +94,7 @@ pub fn draw(a: App, mut v: ui.View<Msg>) {
             v.row("title", ui.Box { h: .Fixed(TITLE_H), align: .Center, style: look }) { mut v =>
                 let words = v.style(ui.Style { color: .Some(rgb(hue.soft)), font: ui.Font.aligned(12.0, ui.FACE_SEMIBOLD, .Center) })
                 let file = if a.at < a.files.len() { "${a.files[a.at].name}${if a.files[a.at].buf.dirty() { " \u{2014} edited" } else { "" }}" } else { "" }
-                v.text_box("name", if a.root == "" { move file } else { std.path.file_name(a.root) ?? a.root.clone() }, .Fill, .Hug, words)
+                v.text_box("name", if a.root == "" { if file == "" { "BloodPanel" } else { move file } } else { std.path.file_name(a.root) ?? a.root.clone() }, .Fill, .Hug, words)
             }
             v.row("body", ui.Box { h: .Fill }) { mut v =>
                 if a.list { draw_list(a, mut v, hue, at.geo, at.x) }
@@ -109,6 +117,8 @@ pub fn draw(a: App, mut v: ui.View<Msg>) {
         v.key(.Char { ch: 'g' }, ui.Mods { cmd: true, shift: back }, .FindStep { back, geo: at.geo })
         v.key(.F { n: 3 }, ui.Mods { shift: back }, .FindStep { back, geo: at.geo })
     }
+    for back in [false, true] { v.key(.F { n: 7 }, ui.Mods { shift: back }, .NextChange { back, geo: at.geo }) }
+    v.key(.Char { ch: 'o' }, ui.Mods { cmd: true }, .Choose(.Either))
     v.key(.Char { ch: ',' }, ui.Mods { cmd: true }, .Settings(true))
     v.key(.Char { ch: 'w' }, ui.Mods { cmd: true }, .TabCloseHere)
     v.key(.Char { ch: 't' }, ui.Mods { cmd: true, shift: true }, .TabReopen)
@@ -129,14 +139,15 @@ fn draw_main(a: App, mut v: ui.View<Msg>, hue: Hues, at: Layout) {
     if at.tabs > 0.0 { draw_tabs(a, mut v, hue, at.pane) }
     if a.search.open { draw_search(a, mut v, hue, at.geo); return }
     if a.at >= a.files.len() {
+        if a.root == "" { draw_start(a, mut v, hue, at.geo); return }
         v.row("header", ui.Box { h: .Fixed(HEADER_H), align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: v.style(ui.Style { bg: .Some(rgb(hue.side)) }) }) { mut v => draw_list_button(a, mut v, hue) }
-        let words = v.style(ui.Style { color: .Some(rgb(hue.quiet)), text_align: .Some(.Center) })
-        v.col("empty", ui.Box { h: .Fill, justify: .Center, pad: ui.Insets { bottom: HEADER_H, specified: true } }) { mut v => v.text_box("note", a.note, .Fill, .Hug, words) }
+        draw_empty(a, mut v, hue)
         return
     }
     let s = a.files[a.at]
-    if at.header > 0.0 { draw_header(a, s, mut v, hue, at.geo) }
+    if at.header > 0.0 { draw_header(a, s, mut v, hue, at) }
     if s.find.open { draw_find(s, mut v, hue, at.geo) }
+    if at.sides > 0.0 { draw_sides(s, mut v, hue, at) }
     match s.data.view {
         .Text => draw_editor(s, mut v, hue, at)
         .Table => draw_table(s, mut v, hue, at)
@@ -172,43 +183,91 @@ fn draw_line_of(mut v: ui.View<Msg>, key: str, text: str, size: f32, color: u32,
 }
 
 /// The file's name, how much changed, and the way into the diff.
-fn draw_header(a: App, s: Editor, mut v: ui.View<Msg>, hue: Hues, geo: Geo) {
+fn draw_header(a: App, s: Editor, mut v: ui.View<Msg>, hue: Hues, at: Layout) {
+    let geo = at.geo
+    // What's left beside the switch in the corner. Without much room, the least important goes first.
+    let room = at.pane - s.views().len().to_f32() * 64.0
     let look = v.style(ui.Style { bg: .Some(rgb(hue.side)), pad: ui.Insets.xy(8.0, 0.0), clip_children: true })
     v.row("header", ui.Box { h: .Fixed(HEADER_H), align: .Center, gap: 8.0, style: look }) { mut v =>
         draw_list_button(a, mut v, hue)
         // The tab already has the name.
         if a.tabs_h() > 0.0 { draw_line_of(mut v, "path", a.short(s.path), 12.0, hue.soft) } else { draw_path(mut v, hue, a.short(s.path), hue.text, hue.quiet) }
-        if s.data.view == .Table || s.data.view == .Record { draw_data_header(s, mut v, hue, geo); return }
-        if s.conflicts.len() > 0 {
-            let words = v.style(ui.Style { color: .Some(rgb(hue.warn)) })
-            v.text("conflict", "Conflict ${s.conflict() + 1} of ${s.conflicts.len()}", words)
-            icon_button(mut v, hue, "back", "Previous", "chevron.up", .Plain, .NextChange { back: true, geo })
-            icon_button(mut v, hue, "next", "Next", "chevron.down", .Plain, .NextChange { back: false, geo })
-            button(mut v, hue, "current", "Keep current", .Plain, .Resolve { keep: .Current, geo })
-            button(mut v, hue, "incoming", "Keep incoming", .Plain, .Resolve { keep: .Incoming, geo })
-            button(mut v, hue, "both", "Keep both", .Plain, .Resolve { keep: .Both, geo })
+        if s.data.view == .Table || s.data.view == .Record {
+            // Parquet has no text to show changes in.
+            if s.data.view == .Table && s.data.source is .Parquet(_) { draw_steps(a, s, mut v, hue, geo, room - 200.0) }
+            draw_data_header(s, mut v, hue, geo)
             return
         }
-        if s.hunks.len() > 0 {
+        if s.conflicts.len() > 0 {
+            draw_steps(a, s, mut v, hue, geo, room)
+            let tight = room < TIGHT_W
+            button(mut v, hue, "current", if tight { "Current" } else { "Keep current" }, .Plain, .Resolve { keep: .Current, geo })
+            button(mut v, hue, "incoming", if tight { "Incoming" } else { "Keep incoming" }, .Plain, .Resolve { keep: .Incoming, geo })
+            button(mut v, hue, "both", if tight { "Both" } else { "Keep both" }, .Plain, .Resolve { keep: .Both, geo })
+            return
+        }
+        if s.hunks.len() > 0 && room >= ROOMY_W {
             let (more, less) = (0u64, 0u64)
             for h in s.hunks { more += h.new_n; less += h.old_n }
             let plus = v.style(ui.Style { color: .Some(rgb(hue.added)) })
             let minus = v.style(ui.Style { color: .Some(rgb(hue.removed)) })
             v.text("more", "+$more", plus)
             v.text("less", "\u{2212}$less", minus)
-            if s.data.view == .Text {
-                icon_button(mut v, hue, "back", "Previous", "chevron.up", .Plain, .NextChange { back: true, geo })
-                icon_button(mut v, hue, "next", "Next", "chevron.down", .Plain, .NextChange { back: false, geo })
-            }
-            if s.data.view == .Text && hunk_near(s.hunks, s.buf.line_of(s.sel.caret)) is .Some(hunk) {
-                button(mut v, hue, "revert", "Revert change", .Plain, .Revert { hunk, geo })
-            }
+        }
+        if s.data.view == .Text {
+            draw_steps(a, s, mut v, hue, geo, room)
+            // There's one beside the line numbers as well.
+            if room >= ROOMY_W && s.stop_here() is .Some(hunk) { button(mut v, hue, "revert", "Revert change", .Plain, .Revert { hunk, geo }) }
         }
         if s.diffing || s.hunks.len() > 0 {
-            button(mut v, hue, "diff", if s.diffing { "Hide changes" } else { "Show changes" }, .Plain, .ToggleDiff(geo))
+            let label = if s.diffing { "Hide changes" } else { "Show changes" }
+            if room >= TIGHT_W { button(mut v, hue, "diff", label, .Plain, .ToggleDiff(geo)) }
+            else { icon_button(mut v, hue, "diff", label, "plus.forwardslash.minus", if s.diffing { .On } else { .Plain }, .ToggleDiff(geo)) }
         }
         draw_toggles(s, mut v, hue, geo)
     }
+}
+
+/// Where you are in the changes, in this file and the others, and the way through them.
+fn draw_steps(a: App, s: Editor, mut v: ui.View<Msg>, hue: Hues, geo: Geo, room: f32) {
+    let n = s.stops()
+    let order = a.in_order()
+    let at = a.place_in(order)
+    if n == 0 && at is .None { return }
+    let clash = s.conflicts.len() > 0
+    let tight = room < TIGHT_W
+    let of = if tight { "/" } else { " of " }
+    let parts: Vec<str> = []
+    if n > 0 {
+        let word = if clash { "Conflict" } else { "Change" }
+        parts.push(if s.stop_here() is .Some(i) { "${if tight { "" } else { "$word " }}${grouped(i + 1)}$of${grouped(n)}" } else { "${grouped(n)} ${std.text.lower(word)}${if n == 1 { "" } else { "s" }}" })
+    }
+    if at is .Some(i) && !(tight && clash) {
+        let letter = a.changes[order[i]].letter
+        if letter == "A" || letter == "U" { parts.push("New file") } else if letter == "D" { parts.push("Deleted file") }
+        if order.len() > 1 { parts.push("File ${grouped(i + 1)}$of${grouped(order.len())}") }
+    }
+    if room >= 260.0 { v.text("steps", std.text.join(parts, " \u{00B7} "), v.style(ui.Style { color: .Some(rgb(if clash { hue.warn } else { hue.soft })) })) }
+    if n == 0 && order.len() < 2 { return }
+    icon_button(mut v, hue, "back", "Previous change", "chevron.up", .Plain, .NextChange { back: true, geo })
+    icon_button(mut v, hue, "next", "Next change", "chevron.down", .Plain, .NextChange { back: false, geo })
+}
+
+/// Says which of the two versions is which.
+fn draw_sides(s: Editor, mut v: ui.View<Msg>, hue: Hues, at: Layout) {
+    v.row("sides", ui.Box { h: .Fixed(SIDES_H), align: .Center, style: v.style(ui.Style { bg: .Some(rgb(hue.bar)) }) }) { mut v =>
+        let old = if s.base is .Some(b) { number_w(b.lines(), at.geo.cw) } else { PAD }
+        v.spacer("a", .Fixed(old), .Fixed(1.0))
+        v.row("old", ui.Box { w: .Fixed(at.old_w - old), align: .Center }) { mut v => draw_line_of(mut v, "name", "Last commit", 11.5, hue.soft) }
+        v.spacer("b", .Fixed(at.gutter), .Fixed(1.0))
+        draw_line_of(mut v, "new", if s.buf.dirty() { "Now, with edits that aren't saved" } else { "Now" }, 11.5, hue.soft)
+    }
+}
+
+/// The ways this file can be shown, when there's more than one.
+fn Editor.views(s: Editor) -> Vec<View> {
+    let d = s.data
+    if !d.has_views() { [] } else if d.source is .Parquet(_) { [.Table, .Record] } else if d.is_table() { [.Text, .Table, .Record] } else { [.Text, d.best()] }
 }
 
 /// The ways to show this file, always in the same corner, and a way back to hidden problems.
@@ -216,8 +275,8 @@ fn draw_toggles(s: Editor, mut v: ui.View<Msg>, hue: Hues, geo: Geo) {
     let d = s.data
     let n = d.problems.len()
     if d.hidden && n > 0 { button(mut v, hue, "problems", "${grouped(n)} ${if n == 1 { "problem" } else { "problems" }}", .Plain, .ToggleProblems) }
-    if !d.has_views() { return }
-    let views: Vec<View> = if d.source is .Parquet(_) { [.Table, .Record] } else if d.is_table() { [.Text, .Table, .Record] } else { [.Text, d.best()] }
+    let views = s.views()
+    if views.is_empty() { return }
     let labels: Vec<str> = []
     let on: u64 = 0
     for i in 0..views.len() {

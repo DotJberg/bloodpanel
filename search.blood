@@ -30,6 +30,8 @@ pub struct Spot {
 /// A question for the background worker.
 pub struct Ask {
     pub id: u64
+    /// The open folder. Empty when there is none.
+    pub root: str = ""
     pub query: str
     pub how: How
     pub scope: Scope
@@ -227,7 +229,7 @@ pub fn App.ask(mut a: App, fresh: bool) {
     for f in a.files { if f.buf.dirty() && f.locked is .None { edited.push((a.short(f.path), f.buf.text().to_owned())) } }
     // A question nobody has looked at yet can still be the one that asks for a fresh list.
     let waiting = if a.search.ask is .Some(old) { old.fresh } else { false }
-    a.search.ask = .Some(Ask { id: a.search.id, query: move query, how: a.search.how, replace: a.search.replace, only: a.search.only.value.clone(), scope: if a.search.needle.why == "" { a.search.scope } else { .Names }, fresh: fresh || waiting, edited: move edited })
+    a.search.ask = .Some(Ask { id: a.search.id, root: a.root.clone(), query: move query, how: a.search.how, replace: a.search.replace, only: a.search.only.value.clone(), scope: if a.search.needle.why == "" { a.search.scope } else { .Names }, fresh: fresh || waiting, edited: move edited })
 }
 
 fn Search.pick_first(mut s: Search) {

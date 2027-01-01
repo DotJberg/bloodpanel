@@ -96,13 +96,13 @@ pub fn draw_list(a: App, mut v: ui.View<Msg>, hue: Hues, geo: Geo, width: f32) {
 
 /// Shortcuts that belong to the window, whichever part has the keyboard.
 pub fn window_key(key: ui.KeyIn, mods: ui.Mods) -> bool {
-    if key is .F { n: 3 } { return true }
+    if key is .F { n: 3 } || key is .F { n: 7 } { return true }
     if mods.ctrl && key is .Tab { return true }
     if mods.cmd && mods.opt && (key is .Left || key is .Right) { return true }
     let .Char { ch } = key else { return false }
     if mods.ctrl && mods.shift && (ch == 'g' || ch == 'G') { return true }
     if !mods.cmd { return false }
-    match ch { 'b' | 'f' | 'F' | 'g' | 'G' | 'p' | '[' | ']' | '{' | '}' | 'w' | ',' => true, '1' | '2' | '3' | '4' | '5' | '6' | '7' | '8' | '9' => true, 'e' | 'E' | 'h' | 'H' | 't' | 'T' => mods.shift, 's' => mods.opt, _ => false }
+    match ch { 'b' | 'o' | 'f' | 'F' | 'g' | 'G' | 'p' | '[' | ']' | '{' | '}' | 'w' | ',' => true, '1' | '2' | '3' | '4' | '5' | '6' | '7' | '8' | '9' => true, 'e' | 'E' | 'h' | 'H' | 't' | 'T' => mods.shift, 's' => mods.opt, _ => false }
 }
 
 fn draw_row(a: App, row: Row, ix: u64, picked: bool, mut v: ui.View<Msg>, hue: Hues, geo: Geo) {

@@ -10,6 +10,7 @@ Status: steps 1 to 5 work: it opens a file or a folder, in color, can edit, undo
 blood check && blood test && blood lint
 blood test --skip-tag slow & blood test --tag slow & wait    # the same tests, side by side
 blood build -o bloodpanel
+./bloodpanel                                         # the first screen, to choose a file or a folder
 ./bloodpanel FILE_OR_FOLDER
 ./bloodpanel [FILE_OR_FOLDER] --goto FILE:LINE:COLUMN     # both count from 1, and can be left out
 ./bloodpanel FILE_OR_FOLDER --screenshot out.png     # draw one frame offscreen, to check it without a window
@@ -23,6 +24,7 @@ blood build bloodpanel.bench.main -o /tmp/bloodpanel-bench && /tmp/bloodpanel-be
 - `view.blood` draws the title strip, text and diff and takes raw input. `list.blood` draws the file list, and `table.blood` tables.
 - `looks.blood`: both themes' colors, and the buttons and icons everything shares. `looks_tests.blood` checks that text has a contrast of at least 4.5:1 on everything it's drawn on, so add new pairs there. `page.blood`: Markdown as a page. `picture.blood`: the pictures on it.
 - `tabs.blood` (no I/O): the tabs. `settings.blood` (no I/O): the settings popup.
+- `start.blood` (no I/O): the first screen, and what shows beside the file list while no file is open.
 - `disk.blood`: loading, saving, listing folders and the clipboard. `git.blood`: `HEAD`, changed files and the folder watcher. `main.blood`: startup and the window. `bench.blood`: timings.
 - macOS keeps the top 32 points of the window for dragging it, so nothing there can be clicked. That strip (`TITLE_H`) only holds the title, and every button goes below it.
 - The file list has two tabs, Files and Changes. Changes groups what Git reports, and opening a file from it shows the text with its diff.
@@ -31,6 +33,11 @@ blood build bloodpanel.bench.main -o /tmp/bloodpanel-bench && /tmp/bloodpanel-be
 - `App.tabs` holds paths, and `App.files` what's open. Looking at a file puts it in one shared tab, in italics (`App.preview`), which the next file takes over. A second click or an edit keeps it. A file whose shared tab was taken over stays in `App.files` with its place, and closing a tab lets go of the file.
 - `App.at` is `NO_FILE` when no file is open, so check it before using it. Closing something with unsaved edits asks first (`Closing`).
 - Cmd+W closes the tab, or the window when no file is open, which is why the window is `tabbed`. Cmd+Shift+T opens the last closed one, and Ctrl+Tab, Cmd+Shift+[ and ], Cmd+Option+Left and Right, and Cmd+1 to 9 go to another.
+- F7 and Shift+F7, or the arrows in the header, go through every change in the file and then on to the next file that Git lists (`App.next_file`), in the order of the Changes tab, and around the end. New and deleted files count as one stop, and a file that can't be opened is skipped. `App.left_off` is where to go on from after the file on screen stops being listed.
+- A folder opens on its first change once Git has answered, unless someone has already gone somewhere (`App.starting`).
+- The header leaves things out as it gets narrower (`ROOMY_W`, `TIGHT_W`). Check it at 540 points.
+- Cmd+O asks for a file or a folder (`App.pick`, with `ui.desktop.open_files`, which only macOS can do for both at once). A folder takes over a window with nothing open. Otherwise it gets its own window, which is another process (`another`), so `App.root` is only ever set once.
+- `recent`, next to `settings.json`, holds the last eight files and folders that were opened, one on each line. Folders end in a slash.
 - Rows and lines differ while a diff shows, because removed lines take up rows. Convert with `row_of`, `place_of` and `Editor.line_at`.
 - Git status takes 0.1-0.2 s on 8,000 files, so `follow` runs it on its own thread, sends a `Fresh` and wakes the window.
 - The `git` package reads files up to 64 MB unless told otherwise. `head_text` raises that to 512 MB. `git.status` can't be told, and fails for the whole folder when a bigger tracked file has been touched, so `look` then falls back to `look_closely`.

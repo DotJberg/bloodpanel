@@ -1,0 +1,133 @@
+/// Going through changes from file to file, and the first screen.
+namespace bloodpanel
+
+/// The file on screen and the change the caret is on, such as `b 1/2`.
+fn where_at(a: App) -> str {
+    if a.at >= a.files.len() { return "nothing" }
+    let s = a.files[a.at]
+    "${a.short(s.path)} ${if s.stop_here() is .Some(i) { "${i + 1}" } else { "-" }}/${s.stops()}"
+}
+
+test "one key goes through every change in every file, and back" {
+    provide { std.sys.Host, std.os.Libc, ui.WindowHost } {
+        let temp = std.r#test.TempDir.with_prefix("bloodpanel")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let dir = std.sys.Fs.resolve(temp.path())?
+        run_git(dir, ["init", "-q"])?
+        for name in ["a", "b", "gone", "same"] { std.sys.Fs.write_atomic("$dir/$name", "1\n2\n3\n4\n5\n6")? }
+        run_git(dir, ["add", "."])?
+        run_git(dir, ["commit", "-qm", "first"])?
+        // The last change in `a` takes lines off its end, where the caret can't go past them.
+        std.sys.Fs.write_atomic("$dir/a", "x\n2\n3\n4")?
+        std.sys.Fs.write_atomic("$dir/b", "1\n2\ny\n4\n5\n6")?
+        std.sys.Fs.write_atomic("$dir/new", "n\n")?
+        std.sys.Fs.make_dir_all("$dir/.git/elsewhere")?
+        std.sys.Fs.symlink("$dir/.git/elsewhere", "$dir/folder")?
+        std.sys.Fs.remove("$dir/gone")?
+
+        let assert .Ok(a) = open_any(dir)
+        // It opens on the first change.
+        act(mut a, .Fresh(look(dir)))
+        assert a.side == .Changes && where_at(a) == "a 1/2"
+        let trip = ""
+        for back in [false, false, false, false, false, true, true, true, true, true] {
+            act(mut a, .NextChange { back, geo: GEO })
+            trip.push("${where_at(a)}, ")
+        }
+        assert trip == "a 2/2, b 1/1, new -/0, gone -/0, a 1/2, gone -/0, new -/0, b 1/1, a 2/2, a 1/2, "
+        // All of that only took the one tab that files share.
+        assert a.tabs.len() == 1
+
+        // An edit keeps its tab, and is still there after going round.
+        act(mut a, .NextChange { back: false, geo: GEO })
+        act(mut a, .NextChange { back: false, geo: GEO })
+        assert where_at(a) == "b 1/1"
+        act(mut a, .Type { text: "mine ", geo: GEO })
+        for _ in 0..5 { act(mut a, .NextChange { back: false, geo: GEO }) }
+        assert where_at(a) == "b 1/1" && a.files[a.at].buf.text().contains("mine y") && a.tabs.len() == 2
+
+        // Once Git no longer lists the file on screen, the next one is the one after it.
+        act(mut a, .Fresh(Fresh { changes: [Change { path: "$dir/a", letter: "M" }, Change { path: "$dir/new", letter: "U" }], branch: "" }))
+        a.files[a.at].set_base(.None)
+        act(mut a, .NextChange { back: false, geo: GEO })
+        assert where_at(a) == "new -/0"
+    }
+}
+
+fn only(path: str) -> Fresh { Fresh { changes: [Change { path: path.clone(), letter: "U" }], branch: "" } }
+
+test "a folder opens on its changes only when nobody has gone anywhere yet" {
+    provide { std.sys.Host, std.os.Libc, ui.WindowHost } {
+        let temp = std.r#test.TempDir.with_prefix("bloodpanel")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let dir = std.sys.Fs.resolve(temp.path())?
+        for name in ["a", "b"] { std.sys.Fs.write_atomic("$dir/$name", "text\n")? }
+        let assert .Ok(a) = open_any(dir)
+        act(mut a, .Open { path: "$dir/b", diff: false, geo: GEO })
+        act(mut a, .Fresh(only("$dir/a")))
+        assert a.side == .Files && where_at(a) == "b -/0"
+        // And only the first time.
+        let assert .Ok(b) = open_any(dir)
+        act(mut b, .Fresh(Fresh { changes: [], branch: "" }))
+        act(mut b, .Fresh(only("$dir/a")))
+        assert b.side == .Files && where_at(b) == "nothing"
+    }
+}
+
+test "in a single file, going through changes starts over at the end" {
+    let s = Editor.open("f", "x\n2\n3\ny\n")
+    s.set_base(.Some("1\n2\n3\n4\n"))
+    // The caret starts on the first one, so that's what shows first.
+    assert s.next_change(false, GEO) && s.diffing && s.stop_here() == .Some(0)
+    assert s.next_change(false, GEO) && s.stop_here() == .Some(1)
+    assert !s.next_change(false, GEO) && s.stop_here() == .Some(1)
+    assert s.next_change(true, GEO) && s.stop_here() == .Some(0)
+    assert !s.next_change(true, GEO)
+}
+
+test "the first screen opens a folder or a file, and remembers them" {
+    provide { std.sys.Host, std.os.Libc, ui.WindowHost } {
+        let temp = std.r#test.TempDir.with_prefix("bloodpanel")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let dir = std.sys.Fs.resolve(temp.path())?
+        std.sys.Fs.make_dir_all("$dir/work")?
+        std.sys.Fs.write_atomic("$dir/one.txt", "1")?
+        let assert .Some(w) = wanted([])
+        let assert .Ok(a) = open_wanted(w)
+        a.read_settings(dir)
+        feed_app(mut a, [.Key { key: .Char { ch: 'o' }, mods: ui.Mods { cmd: true } }])
+        assert a.pick == .Some(.Either)
+        act(mut a, .Take { path: "$dir/one.txt", geo: GEO })
+        assert where_at(a) == "$dir/one.txt -/0"
+        // A folder needs a window of its own now.
+        act(mut a, .Take { path: "$dir/work", geo: GEO })
+        assert a.root == "" && a.launch == "$dir/work"
+
+        let assert .Ok(b) = open_wanted(w)
+        b.read_settings(dir)
+        assert b.recent == ["$dir/one.txt"]
+        act(mut b, .Take { path: "$dir/work", geo: GEO })
+        assert b.root == "$dir/work" && b.list && b.launch == ""
+        assert b.recent == ["$dir/work/", "$dir/one.txt"]
+
+        // One that's gone says so, and leaves the list.
+        let assert .Ok(c) = open_wanted(w)
+        c.read_settings(dir)
+        std.sys.Fs.remove("$dir/one.txt")?
+        act(mut c, .Take { path: "$dir/one.txt", geo: GEO })
+        assert c.note != "" && c.recent == ["$dir/work/"]
+    }
+}
+
+test "a file that's open under another name isn't opened twice" {
+    provide { std.sys.Host, std.os.Libc, ui.WindowHost } {
+        let temp = std.r#test.TempDir.with_prefix("bloodpanel")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let dir = std.sys.Fs.resolve(temp.path())?
+        std.sys.Fs.write_atomic("$dir/real", "1")?
+        std.sys.Fs.symlink("$dir/real", "$dir/link")?
+        let assert .Ok(a) = open_any("$dir/link")
+        act(mut a, .Take { path: "$dir/real", geo: GEO })
+        assert a.files.len() == 1
+    }
+}

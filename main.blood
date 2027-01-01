@@ -36,10 +36,11 @@ fn wanted(args: [str]) -> Option<Wanted> {
         else { return .None }
         i += if flag { 2 } else { 1 }
     }
-    if w.path == "" && w.goto == "" { .None } else { .Some(move w) }
+    .Some(move w)
 }
 
 fn open_wanted(w: Wanted) -> Result<App, str> needs { std.sys.Fs } {
+    if w.path == "" && w.goto == "" { return .Ok(App { w: 1280.0, h: 800.0, at: NO_FILE }) }
     if w.goto == "" { return open_any(w.path) }
     // A file can have a name that ends in a colon and a number.
     let (path, spot) = split_spot(w.goto)
@@ -56,11 +57,11 @@ fn open_wanted(w: Wanted) -> Result<App, str> needs { std.sys.Fs } {
 
 fn shell(a: App, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
     let folder: str = std.path.file_name(a.root) ?? a.root.clone()
-    let title = if a.at >= a.files.len() { move folder } else {
+    let title = if a.at >= a.files.len() { if folder == "" { "BloodPanel" } else { move folder } } else {
         let s = a.files[a.at]
         "${if s.buf.dirty() { "\u{25CF} " } else { "" }}${s.name}${if folder != "" { " \u{2014} $folder" } else { "" }}"
     }
-    let wide = a.root != ""
+    let wide = a.root != "" || a.files.is_empty()
     sh.window_with(ui.app.MAIN, title, ui.app.WindowSpec {
         kind: .Standard { initial_size: ui.Size { w: if wide { 1280.0 } else { 1000.0 }, h: if wide { 800.0 } else { 720.0 } }, min: .Some(ui.Size { w: 540.0, h: 320.0 }), tabbed: true }
         theme: a.hues().theme
@@ -92,7 +93,8 @@ fn run(move app: App) -> u8 needs { ui.desktop.Host, ui.WindowHost, std.sys.Fs, 
     let host = r.window_handle(ui.app.MAIN)
     let _ = r.with_window(ui.app.MAIN) { mut w => let _ = w.font(FACE_SLANT, ITALICS, 0) }
     a.ready_page(host)
-    let root = a.root.clone()
+    if a.root != "" { a.remember("${a.root}/") }
+    else if a.at < a.files.len() && a.files[a.at].stamp is .Some(_) { a.remember(std.sys.Fs.resolve(a.files[a.at].path) ?? a.files[a.at].path.clone()) }
     let found: std.sync.Channel<Fresh> = std.sync.Channel.unbounded()
     defer std.sync.Channel.release(move found)
     let out = found.sink()
@@ -110,12 +112,18 @@ fn run(move app: App) -> u8 needs { ui.desktop.Host, ui.WindowHost, std.sys.Fs, 
     defer std.sync.Sink.release(move easel)
     let orders: std.sync.Channel<Order> = std.sync.Channel.unbounded()
     defer std.sync.Channel.release(move orders)
+    // A folder can be chosen later, from the first screen. There's never a second one.
+    let roots: std.sync.Channel<str> = std.sync.Channel.unbounded()
+    defer std.sync.Channel.release(move roots)
+    let following = false
     scope {
         // Pages can have dozens of badges, and each one is its own download.
         let painter = fork { let _ = std.tasks.run_workers<()>(PAINTERS) { _ => paint(host, temp, orders, easel) } }
-        let seeker = fork { seek(root, host, asks, answer) }
-        let watcher = fork { if root != "" { follow(root, host, out) } }
-        while turn(mut r, mut a) {
+        let seeker = fork { seek(host, asks, answer) }
+        let watcher = fork { if (try roots.recv()) is .Ok(root) { follow(root, host, out) } }
+        loop {
+            if !following && a.root != "" { following = true; let _ = roots.send(a.root.clone()) }
+            if !turn(mut r, mut a) { break }
             while found.try_recv() is .Ok(news) {
                 let _ = r.send(mut a, ui.app.MAIN, .Fresh(news)) { mut a, move msg, mut cmds => a.on(move msg, mut cmds); a.perform(mut cmds, host) }
             }
@@ -134,6 +142,19 @@ fn run(move app: App) -> u8 needs { ui.desktop.Host, ui.WindowHost, std.sys.Fs, 
                 // So that the next round doesn't wait for a key or the mouse.
                 let _ = Waker.post_event(host, EV_WAKE, 0, 0, 0)
             }
+            if std.mem.take(mut a.pick) is .Some(pick) {
+                let asked = ui.desktop.OpenFileOptions { prompt: .Some("Open"), can_choose_files: pick != .Folder, can_choose_directories: pick != .File }
+                match try ui.desktop.open_files(asked) {
+                    .Ok(.Some(paths)) => if paths.len() > 0 {
+                        let geo = layout(a, a.w, a.h, a.cw).geo
+                        let _ = r.send(mut a, ui.app.MAIN, .Take { path: paths[0].clone(), geo }) { mut a, move msg, mut cmds => a.on(move msg, mut cmds); a.perform(mut cmds, host) }
+                    }
+                    .Ok(.None) => ()
+                    .Err(_) => a.say("BloodPanel couldn't ask for a file. Start it with one instead: bloodpanel FILE_OR_FOLDER")
+                }
+            }
+            let launch = std.mem.take(mut a.launch)
+            if launch != "" && !another(launch) { a.say("Couldn't open a new window for $launch.") }
             let visit = std.mem.take(mut a.visit)
             // Checks the address again, and only hands it to the browser.
             if visit != "" && !((try ui.desktop.open_url(visit)) is .Ok(_)) { a.say("Couldn't open $visit.") }
@@ -164,18 +185,34 @@ fn run(move app: App) -> u8 needs { ui.desktop.Host, ui.WindowHost, std.sys.Fs, 
     0
 }
 
+/// Opens a folder in a window of its own, in a process that goes on when this one ends.
+fn another(path: str) -> bool needs { std.sys.Process } {
+    let me: str = std.sys.Process.self_path() ?? return false
+    let cmd = std.sys.command("/bin/sh")
+    // The shell leaves it running and ends straight away.
+    for arg in ["-c", "\"$0\" \"$1\" >/dev/null 2>&1 &", me, path.clone()] { std.sys.arg(mut cmd, arg) }
+    cmd.stdout = .Null
+    cmd.stderr = .Null
+    let ran: Option<std.sys.Output> = try std.sys.Process.run_status(cmd)
+    ran is .Some(done) && done.status is .Code { code: 0 }
+}
+
 /// How many pictures are fetched at once.
 const PAINTERS: u64 = 6
 
 /// Renders one frame offscreen, to check the drawing without opening a window.
-fn screenshot(move app: App, path: str) -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Env, std.sys.Process } {
-    if app.root != "" { let news = look(app.root); app.refresh(move news) }
-    let (w, h) = if app.root != "" { (1280.0f32, 800.0f32) } else { (1000.0f32, 720.0f32) }
+fn screenshot(move app: App, path: str) -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Env, std.sys.Process, std.os.Libc } {
+    let (w, h) = if app.root != "" || app.files.is_empty() { (1280.0f32, 800.0f32) } else { (1000.0f32, 720.0f32) }
     app.ready()
     let sh = ui.Window.open(w, h, "BloodPanel", app.hues().theme, .Headless { scale: .Retina2x })
     defer sh.close()
     if !sh.is_open() { return 2 }
     let _ = sh.font(FACE_SLANT, ITALICS, 0)
+    if app.root != "" {
+        let cmds = ui.Cmds.new<Msg>()
+        app.on(.Fresh(look(app.root)), mut cmds)
+        app.perform(mut cmds, sh.host_handle())
+    }
     app.ready_page(sh.host_handle())
     for order in std.mem.take(mut app.orders) {
         let new = picture_of(order, std.sys.temp_dir_for(std.path.host_flavor()))

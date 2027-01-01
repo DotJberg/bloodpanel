@@ -503,7 +503,7 @@ fn Editor.data_key(mut s: Editor, key: ui.KeyIn, mods: ui.Mods, geo: Geo) {
         }
         .Backspace if s.data.typed != "" => s.data.typed = s.data.typed[0..s.data.typed.len() - 1].clone()
         .Backspace | .Delete | .Tab => s.say_read_only()
-        .F { n } => if n == 8 { s.next_problem(geo) } else if n == 7 && !(s.base is .None) { s.show_as(.Text, geo); s.next_change(mods.shift, geo) }
+        .F { n } => if n == 8 { s.next_problem(geo) }
         _ if table => match key {
             .Up => s.data.pick(if mods.cmd { 0 } else { row.saturating_sub(1) }, col, geo)
             .Down => s.data.pick(if mods.cmd { last } else { row + 1 }, col, geo)
@@ -572,7 +572,7 @@ pub fn Editor.data_on(mut s: Editor, msg: Msg, mut cmds: ui.Cmds<Msg>) -> bool {
             if digits && s.data.typed.len() < 12 { s.data.typed.push(text) } else if !digits { s.say_read_only() }
         }
         .Compose(_) => ()
-        .ToggleDiff(geo) | .NextChange { geo, .. } | .Revert { geo, .. } | .Resolve { geo, .. } => { s.show_as(.Text, geo); return false }
+        .ToggleDiff(geo) | .Revert { geo, .. } | .Resolve { geo, .. } => { s.show_as(.Text, geo); return false }
         _ => return false
     }
     true

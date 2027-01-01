@@ -15,7 +15,7 @@ priv const SNIPPET: u64 = 400
 priv const LEAD: u64 = 40
 
 /// Answers questions for as long as the window is open.
-fn seek(root: str, host: u64, asks: std.sync.Channel<Ask>, out: std.sync.Sink<Answer>) needs { std.sys.Fs, std.os.Libc, std.tasks.Tasks, Waker } {
+fn seek(host: u64, asks: std.sync.Channel<Ask>, out: std.sync.Sink<Answer>) needs { std.sys.Fs, std.os.Libc, std.tasks.Tasks, Waker } {
     let every: Vec<str> = []
     let matcher = fuzzy.Matcher.new(.Insensitive)
     loop {
@@ -31,8 +31,8 @@ fn seek(root: str, host: u64, asks: std.sync.Channel<Ask>, out: std.sync.Sink<An
             if !seek_cells(ask, asks, { move part => send(out, host, move part) }) { return }
             continue
         }
-        if root == "" { continue }
-        if ask.fresh || every.is_empty() { every = files_under(root) }
+        if ask.root == "" { continue }
+        if ask.fresh || every.is_empty() { every = files_under(ask.root) }
         if ask.query.trim() == "" { continue }
         let globs = globs_in(ask.only)
         let files: Vec<str> = []
@@ -50,7 +50,7 @@ fn seek(root: str, host: u64, asks: std.sync.Channel<Ask>, out: std.sync.Sink<An
             // Parquet takes longer, so show what's in the other files first.
             let parquet = has_parquet_name(files[at])
             while end > at + 1 && has_parquet_name(files[end - 1]) != parquet { end -= 1 }
-            let part = search_files(root, files[at..end], ask, asks)
+            let part = search_files(ask.root, files[at..end], ask, asks)
             count += part.spots.len()
             at = end
             part.more = count >= most

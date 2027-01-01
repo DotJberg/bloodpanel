@@ -58,7 +58,7 @@ fn App.drop_tab(mut a: App, path: str, geo: Geo) {
     if !here { a.tab_in_sight(); return }
     a.at = NO_FILE
     a.back.clear()
-    a.note = "Choose a file to read."
+    a.note = ""
     if a.tabs.is_empty() { a.picked = ""; return }
     a.todo = .Some(.Open { path: a.tabs[std.num.min(at ?? 0, a.tabs.len() - 1)].clone(), diff: false, geo })
 }
@@ -68,7 +68,7 @@ fn App.close_tab(mut a: App, path: str, geo: Geo, mut cmds: ui.Cmds<Msg>) {
     let i = a.file_at(path) ?? return
     if !a.files[i].buf.dirty() {
         a.drop_tab(path, geo)
-        cmds.focus(if a.tabs.is_empty() && a.list { LIST() } else { EDITOR() })
+        cmds.focus(if a.tabs.is_empty() { a.idle_id() } else { EDITOR() })
         return
     }
     a.at = i
@@ -173,7 +173,7 @@ fn App.tabs_on(mut a: App, msg: Msg, mut cmds: ui.Cmds<Msg>) -> bool {
             else if a.at < a.files.len() { a.close_tab(a.files[a.at].path.clone(), geo, mut cmds) } else { return false }
         .TabDiscard => if a.at < a.files.len() {
             a.drop_tab(a.files[a.at].path.clone(), geo)
-            cmds.focus(if a.tabs.is_empty() && a.list { LIST() } else { EDITOR() })
+            cmds.focus(if a.tabs.is_empty() { a.idle_id() } else { EDITOR() })
         }
         .TabStep(back) => { a.step_tab(back, geo); cmds.focus(EDITOR()) }
         // The last one is always 9, like in a browser.
