@@ -2,7 +2,7 @@
 /// next one, until it's edited or chosen a second time. No I/O.
 namespace bloodpanel
 
-pub const TABS_H: f32 = 34.0
+pub const TABS_H: f32 = 36.0
 /// A tab without its name: the icon, the cross and the room around them.
 const TAB_REST_W: f32 = 66.0
 const TAB_MIN_W: f32 = 120.0
@@ -45,7 +45,7 @@ fn App.add_tab(mut a: App, was: Option<u64>, keep: bool) {
 }
 
 /// Takes a file's tab away, and lets go of the file. Shows the tab that takes its place.
-fn App.drop_tab(mut a: App, path: str, geo: Geo) {
+fn App.drop_tab(mut a: App, path: str) {
     let here = a.at < a.files.len() && a.files[a.at].path == path
     let at = a.tab_at(path)
     if at is .Some(i) { a.tabs.remove(i) catch { std.NotFound { .. } => return } }
@@ -60,14 +60,14 @@ fn App.drop_tab(mut a: App, path: str, geo: Geo) {
     a.back.clear()
     a.note = ""
     if a.tabs.is_empty() { a.picked = ""; return }
-    a.todo = .Some(.Open { path: a.tabs[std.num.min(at ?? 0, a.tabs.len() - 1)].clone(), diff: false, geo })
+    a.todo = .Some(.Open { path: a.tabs[std.num.min(at ?? 0, a.tabs.len() - 1)].clone(), diff: false })
 }
 
 /// Closes a tab, after asking about unsaved edits.
-fn App.close_tab(mut a: App, path: str, geo: Geo, mut cmds: ui.Cmds<Msg>) {
+fn App.close_tab(mut a: App, path: str, mut cmds: ui.Cmds<Msg>) {
     let i = a.file_at(path) ?? return
     if !a.files[i].buf.dirty() {
-        a.drop_tab(path, geo)
+        a.drop_tab(path)
         cmds.focus(if a.tabs.is_empty() { a.idle_id() } else { EDITOR() })
         return
     }
@@ -79,18 +79,18 @@ fn App.close_tab(mut a: App, path: str, geo: Geo, mut cmds: ui.Cmds<Msg>) {
 }
 
 /// Goes to the next or the previous tab, around the end.
-fn App.step_tab(mut a: App, back: bool, geo: Geo) {
+fn App.step_tab(mut a: App, back: bool) {
     let n = a.tabs.len()
     if n == 0 { return }
     let at = a.tab_here() ?? if back { 0 } else { n - 1 }
-    a.go_tab((at + if back { n - 1 } else { 1 }) % n, geo)
+    a.go_tab((at + if back { n - 1 } else { 1 }) % n)
 }
 
-fn App.go_tab(mut a: App, i: u64, geo: Geo) {
+fn App.go_tab(mut a: App, i: u64) {
     if i >= a.tabs.len() { return }
     a.back.clear()
     a.picked = ""
-    a.todo = .Some(.Open { path: a.tabs[i].clone(), diff: false, geo })
+    a.todo = .Some(.Open { path: a.tabs[i].clone(), diff: false })
 }
 
 /// What a tab says: the file's name, and its folder if another tab has the same name.
@@ -148,7 +148,7 @@ fn App.tabs_seen(a: App, width: f32) -> (u64, u64, Vec<f32>, bool) {
 
 fn App.tab_in_sight(mut a: App) {
     let here = a.tab_here() ?? return
-    let width = layout(a, a.w, a.h, a.cw).pane
+    let width = a.tabs_room(layout(a, a.w, a.h, a.cw))
     if here < a.tab_first { a.tab_first = here }
     loop {
         let (first, end, _, _) = a.tabs_seen(width)
@@ -160,30 +160,29 @@ fn App.tab_in_sight(mut a: App) {
 
 /// Handles the messages about tabs. False when it's something else.
 fn App.tabs_on(mut a: App, msg: Msg, mut cmds: ui.Cmds<Msg>) -> bool {
-    let geo = layout(a, a.w, a.h, a.cw).geo
     match msg {
         .Tab(path) => {
             // A second click keeps it.
             if a.at < a.files.len() && a.files[a.at].path == path && a.preview == path && !a.search.open { a.preview = "" }
-            if a.tab_at(path) is .Some(i) { a.go_tab(i, geo) }
+            if a.tab_at(path) is .Some(i) { a.go_tab(i) }
             cmds.focus(EDITOR())
         }
-        .TabClose(path) => a.close_tab(path, geo, mut cmds)
+        .TabClose(path) => a.close_tab(path, mut cmds)
         .TabCloseHere => if a.search.open { a.search.open = false; cmds.focus(EDITOR()) }
-            else if a.at < a.files.len() { a.close_tab(a.files[a.at].path.clone(), geo, mut cmds) } else { return false }
+            else if a.at < a.files.len() { a.close_tab(a.files[a.at].path.clone(), mut cmds) } else { return false }
         .TabDiscard => if a.at < a.files.len() {
-            a.drop_tab(a.files[a.at].path.clone(), geo)
+            a.drop_tab(a.files[a.at].path.clone())
             cmds.focus(if a.tabs.is_empty() { a.idle_id() } else { EDITOR() })
         }
-        .TabStep(back) => { a.step_tab(back, geo); cmds.focus(EDITOR()) }
+        .TabStep(back) => { a.step_tab(back); cmds.focus(EDITOR()) }
         // The last one is always 9, like in a browser.
-        .TabNumber(n) => { a.go_tab(if n == 9 { a.tabs.len().saturating_sub(1) } else { n - 1 }, geo); cmds.focus(EDITOR()) }
+        .TabNumber(n) => { a.go_tab(if n == 9 { a.tabs.len().saturating_sub(1) } else { n - 1 }); cmds.focus(EDITOR()) }
         .TabReopen => {
             let path = a.closed.pop() ?? return true
-            a.todo = .Some(.Open { path: move path, diff: false, geo })
+            a.todo = .Some(.Open { path: move path, diff: false })
             cmds.focus(EDITOR())
         }
-        .TabScroll(back) => a.tab_first = if back { a.tab_first.saturating_sub(1) } else { a.tabs_seen(layout(a, a.w, a.h, a.cw).pane).0 + 1 }
+        .TabScroll(back) => a.tab_first = if back { a.tab_first.saturating_sub(1) } else { a.tabs_seen(a.tabs_room(layout(a, a.w, a.h, a.cw))).0 + 1 }
         _ => return false
     }
     true
@@ -192,14 +191,16 @@ fn App.tabs_on(mut a: App, msg: Msg, mut cmds: ui.Cmds<Msg>) -> bool {
 fn draw_tabs(a: App, mut v: ui.View<Msg>, hue: Hues, width: f32) {
     let (first, end, widths, more) = a.tabs_seen(width)
     let here: Option<u64> = if a.search.open { .None } else { a.tab_here() }
-    let look = v.style(ui.Style { bg: .Some(rgb(hue.bar)), clip_children: true })
-    v.row("tabs", ui.Box { h: .Fixed(TABS_H), align: .Center, style: look }) { mut v =>
+    let all: f32 = if more { width } else { 0.0 }
+    for i in first..end { if !more { all += widths[i] } }
+    v.row("tabs", ui.Box { w: .Fixed(all), h: .Fixed(TABS_H), align: .Center, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
         for i in first..end {
             let path = a.tabs[i]
             let on = here == .Some(i)
             let dirty = a.file_at(path) is .Some(f) && a.files[f].buf.dirty()
-            let box = v.style(ui.Style { bg: .Some(rgb(if on { hue.side } else { hue.bar })), hover_bg: .Some(rgb(if on { hue.side } else { hue.hover })), clip_children: true })
+            let box = v.style(ui.Style { bg: .Some(rgb(if on { hue.page } else { hue.bar })), hover_bg: .Some(rgb(if on { hue.page } else { hue.hover })), clip_children: true })
             v.row_ix(i, ui.Box { w: .Fixed(widths[i]), h: .Fill, align: .Center, style: box }) { mut v =>
+                if on { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 0.0, widths[i] - 1.0, 2.0), fill: rgb(hue.soft) }) }
                 v.row("pick", ui.Box { h: .Fill, align: .Center, gap: 6.0, pad: ui.Insets { left: 10.0, specified: true } }) { mut v =>
                     v.on_click(.Tab(path.clone()))
                     let name = a.tab_name(i)

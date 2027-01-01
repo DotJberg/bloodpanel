@@ -19,13 +19,13 @@ pub enum Bar {
 /// Work for the outside world.
 pub enum Todo {
     /// Show a file, with its changes when `diff` is set.
-    Open { path: str, diff: bool, geo: Geo, to: Option<Goto> = .None }
+    Open { path: str, diff: bool, to: Option<Goto> = .None }
     /// The same for a file that a page links to, which may not be there. `part` is a heading in it.
-    Follow { path: str, part: str, geo: Geo, to: Option<Goto> }
+    Follow { path: str, part: str, to: Option<Goto> }
     /// Show the next or previous file that changed.
-    NextFile { back: bool, geo: Geo }
+    NextFile(bool)
     /// Open a file or a folder that someone chose, from anywhere.
-    Take { path: str, geo: Geo }
+    Take(str)
     /// Replace the ticked lines in the folder.
     Swap
     SaveAll(bool)
@@ -60,6 +60,10 @@ pub struct Editor {
     /// Column that Up and Down try to return to.
     priv goal: Option<u64> = .None
     pub dragging: bool = false
+    /// The pointer is over text that can be selected.
+    pub over: bool = false
+    /// How far down the scroll strip's handle the pointer holds it.
+    pub hold: Option<f32> = .None
     /// Text an input method is still composing, such as an accent or Japanese.
     pub composing: str = ""
     pub bar: Bar = .None
@@ -99,7 +103,12 @@ pub enum Keep { Current, Incoming, Both }
 
 /// Size of the text area and of one character, in points. `wide` when two versions fit side by side.
 @derive(Copy)
-pub struct Geo { pub w: f32, pub h: f32, pub cw: f32, pub wide: bool = false }
+pub struct Geo { pub w: f32, pub h: f32, pub cw: f32, pub wide: bool = false, pub pt: f32 = FONT_PT }
+
+/// Height of a line of text, of a row in a table, and of the column names, at this text size.
+pub fn Geo.line(g: Geo) -> f32 { std.f32.round(g.pt * LINE_H / FONT_PT) }
+pub fn Geo.row(g: Geo) -> f32 { g.line() + 4.0 }
+pub fn Geo.head(g: Geo) -> f32 { g.line() + 8.0 }
 
 pub enum Msg {
     Focus
@@ -109,6 +118,14 @@ pub enum Msg {
     Press { at: u64, on: u64, extend: bool, clicks: u32, old: bool = false }
     Drag { at: u64, geo: Geo, row: u64 }
     Release
+    OverText(bool)
+    /// The pointer is on a button with a name, has been for a moment, or has left it.
+    Tip { text: str, at: ui.Rect }
+    TipDue
+    TipOff
+    /// The scroll strip is held at `y`, or let go of.
+    Bar { y: f32, geo: Geo }
+    BarOff
     Key { key: ui.KeyIn, mods: ui.Mods, geo: Geo }
     Type { text: str, geo: Geo }
     Compose(str)
@@ -138,6 +155,8 @@ pub enum Msg {
     /// Opens the settings, or closes them if they're open. `false` always closes them.
     Settings(bool)
     SetTheme(Theme)
+    /// Makes the text this many points larger. 0 is back to normal.
+    Zoom(i64)
     SetWebImages(bool)
     /// A click on a tab, and on its cross.
     Tab(str)
@@ -383,9 +402,9 @@ fn Editor.toggle_diff(mut s: Editor, geo: Geo) {
     s.on_old = false
     // Keep the same line at the top.
     let line = s.line_at(first_row(s, geo), geo)
-    let off = s.top - row_of(s.gaps(geo), line).to_f64() * LINE_H.to_f64()
+    let off = s.top - row_of(s.gaps(geo), line).to_f64() * geo.line().to_f64()
     s.diffing = !s.diffing
-    s.top = row_of(s.gaps(geo), line).to_f64() * LINE_H.to_f64() + off
+    s.top = row_of(s.gaps(geo), line).to_f64() * geo.line().to_f64() + off
     s.clamp(geo)
 }
 
@@ -404,7 +423,7 @@ pub fn Editor.show_line(mut s: Editor, line: u64, above: u64, geo: Geo) {
     s.move_to(start, false)
     s.goal = .None
     let row = row_of(s.gaps(geo), line).saturating_sub(above)
-    s.top = row.saturating_sub(4).to_f64() * LINE_H.to_f64()
+    s.top = row.saturating_sub(4).to_f64() * geo.line().to_f64()
     s.left = 0.0
     s.clamp(geo)
 }
@@ -412,7 +431,7 @@ pub fn Editor.show_line(mut s: Editor, line: u64, above: u64, geo: Geo) {
 pub fn Editor.clamp(mut s: Editor, geo: Geo) {
     s.compare()
     let total = s.buf.lines() + extra_rows(s.gaps(geo))
-    let tall = total.to_f64() * LINE_H.to_f64() + LINE_H.to_f64() - geo.h.to_f64()
+    let tall = total.to_f64() * geo.line().to_f64() + geo.line().to_f64() - geo.h.to_f64()
     // ponytail: longest line in bytes, not columns, so sideways scrolling can overshoot non-ASCII text
     let wide = (s.buf.longest + 8).to_f64() * geo.cw.to_f64() - geo.w.to_f64()
     s.top = std.num.clamp(s.top, 0.0, std.num.max(tall, 0.0))
@@ -428,10 +447,10 @@ pub fn Editor.clamp(mut s: Editor, geo: Geo) {
 }
 
 pub fn first_row(s: Editor, geo: Geo) -> u64 {
-    std.num.min((s.top / LINE_H.to_f64()).to_u64(), s.buf.lines() + extra_rows(s.gaps(geo)) - 1)
+    std.num.min((s.top / geo.line().to_f64()).to_u64(), s.buf.lines() + extra_rows(s.gaps(geo)) - 1)
 }
 
-pub fn rows(geo: Geo) -> u64 { (geo.h / LINE_H).to_u64() + 2 }
+pub fn rows(geo: Geo) -> u64 { (geo.h / geo.line()).to_u64() + 2 }
 
 fn Editor.reveal(mut s: Editor, geo: Geo) {
     s.compare()
@@ -440,9 +459,9 @@ fn Editor.reveal(mut s: Editor, geo: Geo) {
 }
 
 fn Editor.reveal_at(mut s: Editor, row: u64, col: u64, geo: Geo) {
-    let y = row.to_f64() * LINE_H.to_f64()
+    let y = row.to_f64() * geo.line().to_f64()
     if y < s.top { s.top = y }
-    if y + LINE_H.to_f64() > s.top + geo.h.to_f64() { s.top = y + LINE_H.to_f64() - geo.h.to_f64() }
+    if y + geo.line().to_f64() > s.top + geo.h.to_f64() { s.top = y + geo.line().to_f64() - geo.h.to_f64() }
     let x = col.to_f64() * geo.cw.to_f64()
     let edge = geo.cw.to_f64() * 4.0
     if x < s.left + edge { s.left = x - edge }
@@ -641,7 +660,7 @@ fn Editor.key(mut s: Editor, key: ui.KeyIn, mods: ui.Mods, geo: Geo) {
     let shift = mods.shift
     let at = s.sel.caret
     let line = s.buf.line_of(at)
-    let page = std.num.max((geo.h / LINE_H).to_i64(), 2) - 1
+    let page = std.num.max((geo.h / geo.line()).to_i64(), 2) - 1
     let vertical = false
     match key {
         .F { n } => {
@@ -692,7 +711,7 @@ fn Editor.key(mut s: Editor, key: ui.KeyIn, mods: ui.Mods, geo: Geo) {
 pub fn Editor.on(mut s: Editor, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     if s.find_on(msg, mut cmds) || s.data_on(msg, mut cmds) { return }
     // Scrolling and selecting in a record work like they do in any other text.
-    if (s.data.view == .Record || s.data.view == .Page) && s.data.page.len() > 0 && (msg is .Wheel { .. } || msg is .Press { .. } || msg is .Drag { .. } || msg is .Release) {
+    if (s.data.view == .Record || s.data.view == .Page) && s.data.page.len() > 0 && (msg is .Wheel { .. } || msg is .Press { .. } || msg is .Drag { .. } || msg is .Release || msg is .OverText(_) || (s.data.view == .Record && (msg is .Bar { .. } || msg is .BarOff))) {
         s.data.page[0].on(move msg, mut cmds)
         return
     }
@@ -720,6 +739,9 @@ pub fn Editor.on(mut s: Editor, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             } else { s.move_to(at, true); s.reveal(geo) }
         }
         .Release => s.dragging = false
+        .OverText(over) => s.over = over
+        .Bar { y, geo } => s.hold_bar(y, geo)
+        .BarOff => s.hold = .None
         .Key { key, mods, geo } => s.key(key, mods, geo)
         .Type { text, geo } => {
             s.composing = ""
@@ -742,3 +764,6 @@ pub fn Editor.on(mut s: Editor, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         _ => ()
     }
 }
+
+/// Whether the pointer should say that text can be selected here.
+pub fn Editor.over_text(s: Editor) -> bool { if s.data.page.len() > 0 { s.data.page[0].over } else { s.over } }

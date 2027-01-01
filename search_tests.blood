@@ -152,8 +152,8 @@ test "searching a folder finds lines, minds .gitignore and uses unsaved edits" {
         a.on(.SearchKey { key: .Down, h: 400.0 }, mut ui.Cmds.new<Msg>())
         assert rows[a.search.picked] is .Spot(2)
         a.on(.SearchPick { row: 1, geo: GEO }, mut ui.Cmds.new<Msg>())
-        let assert .Some(.Open { path, diff, geo, to }) = std.mem.take(mut a.todo)
-        a.show(path, diff, geo, to)
+        let assert .Some(.Open { path, diff, to }) = std.mem.take(mut a.todo)
+        a.show(path, diff, to)
         assert !a.search.open && a.files[0].find.open
         assert a.files[0].buf.text()[a.files[0].sel.start()..a.files[0].sel.end()] == "Needle"
     }
@@ -720,9 +720,14 @@ test "search boxes have room in a narrow window, and symbols say what they are" 
                 scene.input_with(mut a, .Move { x: at.x + 5.0, y: at.y + 5.0 }, draw) { mut a, move msg, move cmds => a.on(move msg, mut cmds); move cmds }
                 let _ = scene.step_with(a, mut shell, ui.OutlineText {}, draw)
                 assert scene.hovered() == id
-                // Right under the symbol, and lined up with its right edge.
-                let assert .Some(tip) = scene.rect_of(ui.key("root").child("tip").child("box"))
-                assert std.f32.abs(tip.x + tip.w - at.x - at.w) < 1.5 && tip.y >= at.y + at.h && tip.y < at.y + at.h + 10.0
+                let more = ui.Cmds.new<Msg>()
+                a.on(.TipDue, mut more)
+                // The scene only draws again after something happened in it.
+                let later = ui.Scene.open<Msg>(64, w, H)
+                let _ = later.step_with(a, mut shell, ui.OutlineText {}, draw)
+                // Right under the symbol, and inside the window.
+                let assert .Some(tip) = later.rect_of(ui.key("root").child("tip").child("box"))
+                assert tip.x >= 0.0 && tip.x + tip.w <= w && tip.x < at.x + at.w && tip.x + tip.w > at.x && tip.y >= at.y + at.h && tip.y < at.y + at.h + 10.0
             }
         }
     }

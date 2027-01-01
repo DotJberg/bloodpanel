@@ -41,7 +41,7 @@ fn draw_start(a: App, mut v: ui.View<Msg>, hue: Hues, geo: Geo) {
 
 /// A folder is open, but no file.
 fn draw_empty(a: App, mut v: ui.View<Msg>, hue: Hues) {
-    v.col("empty", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 10.0, pad: ui.Insets { bottom: HEADER_H, specified: true } }) { mut v =>
+    v.col("empty", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 10.0, pad: ui.Insets { bottom: TABS_H, specified: true } }) { mut v =>
         // Git's answer, which comes in a moment, may open one.
         if a.starting { return }
         v.text("note", if a.note == "" { "Choose a file to read." } else { a.note.clone() }, v.style(ui.Style { color: .Some(rgb(hue.soft)) }))

@@ -1,0 +1,129 @@
+/// The strip on the right: where you are in a file, and where its changes, matches and problems are. No I/O.
+namespace bloodpanel
+
+/// The smallest the handle gets, so it can still be grabbed.
+const HANDLE_LEAST: f32 = 28.0
+/// Height of one mark. Everything that lands in the same one shares it.
+const MARK_H: f32 = 2.0
+
+/// How tall everything is, how much of it shows, and where that starts, in points.
+fn Editor.reach(s: Editor, geo: Geo) -> (f64, f64, f64) {
+    let d = s.data
+    match d.view {
+        .Table => ((d.count + 1).to_f64() * geo.row().to_f64(), table_h(geo).to_f64(), d.top)
+        .Page => (d.paper.tall, geo.h.to_f64(), if d.page.len() > 0 { d.page[0].top } else { 0.0 })
+        .Text | .Record => ((s.buf.lines() + extra_rows(s.gaps(geo)) + 1).to_f64() * geo.line().to_f64(), geo.h.to_f64(), s.top)
+    }
+}
+
+/// Where the handle starts and how long it is, in a strip `h` points tall. Nothing when it all fits.
+fn handle(all: f64, seen: f64, top: f64, h: f32) -> Option<(f32, f32)> {
+    if all <= seen + 0.5 || h < HANDLE_LEAST * 1.5 { return .None }
+    let len = std.num.max(h * (seen / all).to_f32(), HANDLE_LEAST)
+    .Some(((h - len) * std.num.clamp(top / (all - seen), 0.0, 1.0).to_f32(), len))
+}
+
+/// The pointer took hold of the strip at `y`, or moved there while holding on. Next to the handle, the
+/// handle comes to the pointer.
+fn Editor.hold_bar(mut s: Editor, y: f32, geo: Geo) {
+    let (all, seen, top) = s.reach(geo)
+    let .Some((at, len)) = handle(all, seen, top, geo.h) else { return }
+    let hold = s.hold ?? if y >= at && y < at + len { y - at } else { len / 2.0 }
+    s.hold = .Some(hold)
+    let to = ((y - hold) / (geo.h - len)).to_f64() * (all - seen)
+    match s.data.view {
+        .Table => { s.data.top = to; s.data.clamp(geo) }
+        .Page => if s.data.page.len() > 0 { s.data.page[0].top = to; s.clamp_page(geo) }
+        .Text | .Record => { s.top = to; s.clamp(geo) }
+    }
+}
+
+/// The first match that starts at or after `at`.
+fn hit_from(hits: [(u64, u64)], at: u64) -> u64 {
+    let (lo, hi) = (0u64, hits.len)
+    while lo < hi { let mid = lo + (hi - lo) / 2; if hits[mid].0 < at { lo = mid + 1 } else { hi = mid } }
+    lo
+}
+
+/// What's between two heights, in points from the top: the color of a change, a match, and a problem.
+fn Editor.marks_in(s: Editor, from: f64, end: f64, geo: Geo, hue: Hues) -> (Option<u32>, bool, bool) {
+    let d = s.data
+    let hits = s.find.hits
+    let (lo, hi) = (0u64, 0u64)
+    let (change, problem) = (Option.None<u32>, false)
+    if d.view == .Page {
+        let p = d.paper
+        let n = p.bands.len()
+        let (a, b) = (p.band_at(from), p.band_at(end))
+        if a >= n || p.bands[a].first >= p.bits.len() { return (.None, false, false) }
+        lo = p.bits[p.bands[a].first].from
+        hi = if b < n && p.bands[b].first < p.bits.len() { p.bits[p.bands[b].first].from } else { std.u64.MAX }
+    } else if d.view == .Table {
+        let row = geo.row().to_f64()
+        let (a, b) = ((from / row).to_u64(), (end / row).to_u64())
+        b = std.num.min(std.num.max(b, a + 1), d.count)
+        if a >= b { return (.None, false, false) }
+        problem = d.has_problem(a, b, true)
+        // Parquet's matches are rows and columns.
+        if d.source is .Parquet(_) { lo = a; hi = b }
+        else if b <= d.rows.len() { lo = d.rows[a].0; hi = if b < d.rows.len() { d.rows[b].0 } else { std.u64.MAX } }
+    } else {
+        let line = geo.line().to_f64()
+        let gaps = s.gaps(geo)
+        let all = s.buf.lines()
+        let row = (from / line).to_u64()
+        let place = place_of(gaps, row)
+        let a = s.line_at(row, geo)
+        if row >= all + extra_rows(gaps) { return (.None, false, false) }
+        let b = match place_of(gaps, std.num.max((end / line).to_u64(), row + 1)) { .Line(l) => l, .Extra { hunk, .. } => s.hunks[hunk].new }
+        b = std.num.min(std.num.max(b, a + 1), all)
+        if s.conflicts.len() > 0 {
+            for c in s.conflicts { if c.start < b && c.end >= a { change = .Some(hue.warn) } }
+        } else {
+            let i: Option<u64> = match place { .Extra { hunk, .. } => .Some(hunk), .Line(_) => hunk_in(s.hunks, a, b) }
+            if i is .Some(k) { change = .Some(if s.hunks[k].new_n == 0 { hue.removed } else if s.hunks[k].old_n == 0 { hue.added } else { hue.changed }) }
+        }
+        problem = d.has_problem(a, b, false)
+        // Removed lines hold no matches, and would count the ones on the line below.
+        if !(place is .Extra { .. }) { lo = s.buf.starts[a]; hi = if b < all { s.buf.starts[b] } else { std.u64.MAX } }
+    }
+    let k = if s.has_hits() && lo < hi { hit_from(hits, lo) } else { hits.len() }
+    (change, k < hits.len() && hits[k].0 < hi, problem)
+}
+
+pub fn draw_scroll(s: Editor, mut v: ui.View<Msg>, hue: Hues, geo: Geo) {
+    let (all, seen, top) = s.reach(geo)
+    let h = geo.h
+    let over = s.hold is .Some(_) || v.is_hovered(EDITOR().child("scroll"))
+    v.col("scroll", ui.Box { w: .Fixed(SCROLL_W), h: .Fill }) { mut v =>
+        v.decorative()
+        if s.data.view == .Table { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 0.0, SCROLL_W, geo.head()), fill: rgb(hue.side) }) }
+        let .Some((y, len)) = handle(all, seen, top, h) else { return }
+        if s.hunks.len() > 0 || s.has_hits() || s.conflicts.len() > 0 || (s.data.problems.len() > 0 && !s.data.hidden) {
+            let scale = all / h.to_f64()
+            let n = (h / MARK_H).to_u64()
+            let (color, since) = (Option.None<u32>, 0u64)
+            for i in 0..n + 1 {
+                let (change, hit, problem) = if i < n { s.marks_in(i.to_f64() * MARK_H.to_f64() * scale, (i + 1).to_f64() * MARK_H.to_f64() * scale, geo, hue) } else { (Option.None<u32>, false, false) }
+                let y = i.to_f32() * MARK_H
+                if change != color {
+                    if color is .Some(c) { let from = since.to_f32() * MARK_H; let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(1.0, from, 4.0, std.num.max(y - from, 3.0)), fill: rgb(c) }) }
+                    color = change
+                    since = i
+                }
+                if hit { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(6.0, y, 5.0, 3.0), fill: rgb(hue.hit_edge) }) }
+                if problem { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(1.0, y, 10.0, 3.0), fill: rgb(hue.problem) }) }
+            }
+        }
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(1.0, y + 1.0, SCROLL_W - 2.0, len - 2.0), fill: ui.Color.from_rgb(hue.soft, if over { 0.45 } else { 0.22 }), radius: 4.0 })
+    }
+    v.on_input_masked(ui.InputMask.pointer()) { move ev =>
+        match ev.kind {
+            .Down { button: .Left, .. } => .Send(.Bar { y: ev.y, geo })
+            .Move if s.hold is .Some(_) => .Send(.Bar { y: ev.y, geo })
+            .Move if s.over => .Send(.OverText(false))
+            .Up { .. } | .Cancel if s.hold is .Some(_) => .Send(.BarOff)
+            _ => .Pass
+        }
+    }
+}

@@ -772,11 +772,11 @@ pub fn draw_find(s: Editor, mut v: ui.View<Msg>, hue: Hues, geo: Geo) {
         how_keys(mut v, s.find.how) { how => .FindHow { how, geo } }
         // Something long shares the space with the box, which would vanish otherwise.
         v.text_box("say", say, if say.len() > 20 { .Fill } else { .Hug }, .Hug, words)
-        icon_button(mut v, hue, "back", "Previous", "chevron.up", .Plain, .FindStep { back: true, geo })
-        icon_button(mut v, hue, "next", "Next", "chevron.down", .Plain, .FindStep { back: false, geo })
+        icon_button(mut v, hue, "back", "Previous  \u{21E7}\u{2318}G", "chevron.up", .Plain, .FindStep { back: true, geo })
+        icon_button(mut v, hue, "next", "Next  \u{2318}G", "chevron.down", .Plain, .FindStep { back: false, geo })
         draw_how(mut v, hue, s.find.how) { how => .FindHow { how, geo } }
-        if s.locked is .None { icon_button(mut v, hue, "replace", "Replace", "arrow.2.squarepath", if s.replacing() { .On } else { .Plain }, .ReplaceOpen(geo)) }
-        icon_button(mut v, hue, "close", "Close", "xmark", .Quiet, .FindClose)
+        if s.locked is .None { icon_button(mut v, hue, "replace", "Replace  \u{2325}\u{2318}F", "arrow.2.squarepath", if s.replacing() { .On } else { .Plain }, .ReplaceOpen(geo)) }
+        icon_button(mut v, hue, "close", "Close  esc", "xmark", .Quiet, .FindClose)
     }
     if !s.replacing() { return }
     v.row("replace", ui.Box { h: .Fixed(FIND_H), align: .Center, gap: 8.0, style: look }) { mut v =>
@@ -786,35 +786,6 @@ pub fn draw_find(s: Editor, mut v: ui.View<Msg>, hue: Hues, geo: Geo) {
         v.on_key(.Escape, ui.Mods {}, .FindClose)
         button(mut v, hue, "one", "Replace", .Plain, .Replace { all: false, geo })
         button(mut v, hue, "all", "Replace all", .Plain, .Replace { all: true, geo })
-    }
-}
-
-/// The name and keys of the symbol under the pointer, in the find bar or the folder search. It goes on
-/// top of everything, because a bar cuts off what doesn't fit in it.
-fn draw_tip(a: App, mut v: ui.View<Msg>, hue: Hues, at: Layout) {
-    let main = ui.key("root").child("all").child("body").child("main")
-    let finding = !a.search.open && a.at < a.files.len() && a.files[a.at].find.open
-    if !a.search.open && !finding { return }
-    // From the right edge to the left.
-    let all: Vec<(str, str, f32)> = [("close", "Close  esc", BUTTON_H)]
-    if a.search.open { if at.pane >= SCOPES_W { all.push(("scope", "", 150.0)) }; all.push(("replace", "Replace  \u{21E7}\u{2318}H", BUTTON_H)) }
-    else if a.files[a.at].locked is .None { all.push(("replace", "Replace  \u{2325}\u{2318}F", BUTTON_H)) }
-    all.push(("regex", "Regex  \u{2325}\u{2318}R", BUTTON_H))
-    all.push(("case", "Match case  \u{2325}\u{2318}C", BUTTON_H))
-    if finding { all.push(("next", "Next  \u{2318}G", BUTTON_H)); all.push(("back", "Previous  \u{21E7}\u{2318}G", BUTTON_H)) }
-    let right = PAD
-    for (key, label, w) in all {
-        if v.is_hovered(main.child(if finding { "find" } else { "search" }).child(key).child("action")) {
-            let over = v.style(ui.Style { overlay: true, blocks_input: false })
-            let look = v.style(ui.Style { overlay: true, blocks_input: false, bg: .Some(rgb(hue.text)), radius: 5.0, pad: ui.Insets.xy(8.0, 4.0) })
-            let words = v.style(ui.Style { color: .Some(rgb(hue.page)), font: ui.Font.sized(11.0, ui.FACE_MEDIUM) })
-            v.row("tip", ui.Box { justify: .End, style: over, pad: ui.Insets { top: TITLE_H + at.tabs + at.header + FIND_H - 4.0, right, specified: true } }) { mut v =>
-                v.decorative()
-                v.row("box", ui.Box { w: .Hug, style: look }) { mut v => v.text("label", label, words) }
-            }
-            return
-        }
-        right += w + 8.0
     }
 }
 
@@ -829,7 +800,7 @@ pub fn how_keys(mut v: ui.View<Msg>, how: How, send: |How| -> Msg) {
 }
 
 fn hows(how: How) -> [(str, str, bool, How); 2] {
-    [("case", "Match case", how.cased, How { cased: !how.cased, regex: how.regex }), ("regex", "Regex", how.regex, How { cased: how.cased, regex: !how.regex })]
+    [("case", "Match case  \u{2325}\u{2318}C", how.cased, How { cased: !how.cased, regex: how.regex }), ("regex", "Regex  \u{2325}\u{2318}R", how.regex, How { cased: how.cased, regex: !how.regex })]
 }
 
 /// A box to type a search in, as wide as there's room for. Keys can be added to it afterwards.

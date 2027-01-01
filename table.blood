@@ -1,23 +1,21 @@
 /// Draws a table, and turns what the mouse does to it into messages.
 namespace bloodpanel
 
-/// Height of the row with the column names.
-pub const HEAD_H: f32 = 28.0
-
 /// Text in one cell, cut short with an ellipsis when it doesn't fit `w` characters.
-fn draw_cell(text: str, mut v: ui.View<Msg>, hue: Hues, x: f32, y: f32, w: u64, right: bool, color: ui.Color, cw: f32) {
+fn draw_cell(text: str, mut v: ui.View<Msg>, hue: Hues, x: f32, y: f32, w: u64, right: bool, color: ui.Color, geo: Geo, stop: u64) {
+    let cw = geo.cw
     let (i, col) = (0u64, 0u64)
-    while i < text.len() {
-        let (next, n) = step(text, i, text.len(), col)
+    while i < stop {
+        let (next, n) = step(text, i, stop, col)
         if col + n > w { break }
         i = next
         col += n
     }
     let cut = i < text.len()
     if cut && col == w { i = std.text.prev_grapheme(text, i); col -= 1 }
-    let from = if right && !cut { x + (w - col).to_f32() * cw } else { x }
-    let _ = draw_span(text, mut v, hue, 0, i, 0, y, -from, cw, color)
-    if cut { let _ = draw_span("\u{2026}", mut v, hue, 0, 3, col, y, -from, cw, rgb(hue.quiet)) }
+    let from = if right && i >= stop { x + (w - col - if cut { 1 } else { 0 }).to_f32() * cw } else { x }
+    let _ = draw_span(text, mut v, hue, 0, i, 0, y, -from, geo, color)
+    if cut { let _ = draw_span("\u{2026}", mut v, hue, 0, 3, col, y, -from, geo, rgb(hue.quiet)) }
 }
 
 pub fn draw_table(s: Editor, mut v: ui.View<Msg>, hue: Hues, at: Layout) {
@@ -28,41 +26,41 @@ pub fn draw_table(s: Editor, mut v: ui.View<Msg>, hue: Hues, at: Layout) {
     let (lo, hi) = d.seen_cols(edges, geo)
     let left = d.left.to_f32()
     // Text is a little shorter than the row it sits in.
-    let drop = (ROW_H - LINE_H) / 2.0
-    let top = 0.0 - (d.top - first.to_f64() * ROW_H.to_f64()).to_f32()
+    let drop = (geo.row() - geo.line()) / 2.0
+    let top = 0.0 - (d.top - first.to_f64() * geo.row().to_f64()).to_f32()
     let clip = v.style(ui.Style { clip_children: true })
     let head = v.style(ui.Style { bg: .Some(rgb(hue.side)), clip_children: true })
     v.row("editor", ui.Box { h: .Fixed(geo.h) }) { mut v =>
         v.col("gutter", ui.Box { w: .Fixed(at.gutter), h: .Fill }) { mut v =>
-            v.col("corner", ui.Box { h: .Fixed(HEAD_H), style: head }) { _ => () }
+            v.col("corner", ui.Box { h: .Fixed(geo.head()), style: head }) { _ => () }
             v.col("numbers", ui.Box { h: .Fill, style: clip }) { mut v =>
                 for row in first..end {
-                    draw_number(mut v, hue, "${row + 1}", top + (row - first).to_f32() * ROW_H + drop, at.gutter, if !(d.problem_at(row, true) is .None) { hue.bad } else if row == d.row { hue.text } else { hue.number })
+                    draw_number(mut v, hue, geo, "${row + 1}", top + (row - first).to_f32() * geo.row() + drop, at.gutter, if !(d.problem_at(row, true) is .None) { hue.bad } else if row == d.row { hue.text } else { hue.number })
                 }
             }
         }
         v.col("clip", ui.Box { h: .Fill }) { mut v =>
-            v.col("names", ui.Box { h: .Fixed(HEAD_H), style: head }) { mut v =>
+            v.col("names", ui.Box { h: .Fixed(geo.head()), style: head }) { mut v =>
                 for col in lo..hi {
                     let (x, w) = (edges[col] - left, edges[col + 1] - edges[col])
-                    draw_cell(d.names[col], mut v, hue, x + geo.cw, (HEAD_H - LINE_H) / 2.0, (w / geo.cw).to_u64().saturating_sub(2), d.wants[col].1, rgb(if col == d.col { hue.text } else { hue.soft }), geo.cw)
-                    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x + w - 1.0, 0.0, 1.0, HEAD_H), fill: rgb(hue.rule) })
+                    draw_cell(d.names[col], mut v, hue, x + geo.cw, (geo.head() - geo.line()) / 2.0, (w / geo.cw).to_u64().saturating_sub(2), d.wants[col].1, rgb(if col == d.col { hue.text } else { hue.soft }), geo, d.names[col].len())
+                    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x + w - 1.0, 0.0, 1.0, geo.head()), fill: rgb(hue.rule) })
                 }
             }
             v.col("cells", ui.Box { h: .Fill, style: clip }) { mut v =>
                 for row in first..end {
-                    let y = top + (row - first).to_f32() * ROW_H
-                    if row == d.row { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, y, geo.w, ROW_H), fill: rgb(hue.cell_row) }) }
+                    let y = top + (row - first).to_f32() * geo.row()
+                    if row == d.row { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, y, geo.w, geo.row()), fill: rgb(hue.cell_row) }) }
                     for col in lo..hi {
                         let (x, w) = (edges[col] - left, edges[col + 1] - edges[col])
                         let here = row == d.row && col == d.col
-                        if here { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y, w - 1.0, ROW_H), fill: rgb(hue.cell), border_w: 1.0, border_color: rgb(hue.quiet) }) }
+                        if here { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y, w - 1.0, geo.row()), fill: rgb(hue.cell), border_w: 1.0, border_color: rgb(hue.quiet) }) }
                         if d.cell(row, col) is .Some(cell) {
                             if s.has_hits() && s.find.needle.finds(cell.text) {
-                                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y + 1.0, w - 1.0, ROW_H - 2.0), fill: rgb(hue.hit), border_w: if here { 2.0 } else { 0.0 }, border_color: rgb(hue.hit_edge) })
+                                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y + 1.0, w - 1.0, geo.row() - 2.0), fill: rgb(hue.hit), border_w: if here { 2.0 } else { 0.0 }, border_color: rgb(hue.hit_edge) })
                             }
                             let (_, right) = d.wants[col]
-                            draw_cell(cell.text, mut v, hue, x + geo.cw, y + drop, (w / geo.cw).to_u64().saturating_sub(2), right && cell.tone is .Number, ink(hue, cell.tone), geo.cw)
+                            draw_cell(cell.text, mut v, hue, x + geo.cw, y + drop, (w / geo.cw).to_u64().saturating_sub(2), right && cell.tone is .Number, ink(hue, cell.tone), geo, cell.stop())
                         }
                     }
                 }
@@ -73,19 +71,20 @@ pub fn draw_table(s: Editor, mut v: ui.View<Msg>, hue: Hues, at: Layout) {
                 v.describe(ui.READ_ONLY, said)
             }
         }
+        draw_scroll(s, mut v, hue, geo)
     }
     v.on_input { move ev =>
-        let y = std.num.max((ev.y - HEAD_H).to_f64() + d.top, 0.0)
-        let row = (y / ROW_H.to_f64()).to_u64()
+        let y = std.num.max((ev.y - geo.head()).to_f64() + d.top, 0.0)
+        let row = (y / geo.row().to_f64()).to_u64()
         match ev.kind {
-            .Down { button: .Left, clicks } if ev.y >= HEAD_H && row < d.count => {
+            .Down { button: .Left, clicks } if ev.y >= geo.head() && row < d.count => {
                 let x = ev.x - at.gutter + left
                 let col: u64 = 0
                 while col + 1 < d.names.len() && edges[col + 1] <= x { col += 1 }
                 .Send(.Pick { row, col, open: clicks == 2, geo })
             }
             .Wheel { dx, dy, precise } => {
-                let k: f32 = if precise { 1.0 } else { ROW_H * 3.0 }
+                let k: f32 = if precise { 1.0 } else { geo.row() * 3.0 }
                 .Send(.Wheel { dx: dx * k, dy: dy * k, geo })
             }
             .Key { key, .. } if window_key(key, ev.mods) => .Pass

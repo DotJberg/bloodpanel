@@ -20,6 +20,11 @@ const FONTS: [(f32, u8, f32); 12] = [
     (28.0, ui.FACE_BOLD, 38.0), (22.0, ui.FACE_BOLD, 31.0), (18.0, ui.FACE_SEMIBOLD, 27.0), (16.0, ui.FACE_SEMIBOLD, 25.0)
     (25.0, ui.FACE_MONO, 38.0), (19.5, ui.FACE_MONO, 31.0), (16.0, ui.FACE_MONO, 27.0), (14.0, ui.FACE_MONO, 25.0)
 ]
+/// A font at text size `pt`.
+fn font_at(font: u64, pt: f32) -> (f32, u8, f32) {
+    let (size, face, tall) = FONTS[font]
+    (size * pt / FONT_PT, face, std.f32.round(tall * pt / FONT_PT))
+}
 const BODY: u64 = 0
 const BOLD: u64 = 1
 const SLANT: u64 = 2
@@ -77,6 +82,8 @@ enum Fill { Code, Head, Rule, Frame, Bar(Ink) }
 struct Deco { x: f32, w: f32, y: f64, h: f64, fill: Fill }
 
 pub struct Paper {
+    /// The text size it was laid out for.
+    pt: f32 = FONT_PT
     /// `Buffer.rev` of the Markdown this came from, and the width it's laid out for.
     rev: Option<u64> = .None
     wide: Option<f32> = .None
@@ -552,6 +559,8 @@ pub struct Ruler {
     priv pairs: Vec<f32> = []
     priv other: std.Map<u64, f32> = std.Map.new()
     host: u64 = 0
+    /// The size of plain text that all of that is for. Headings and the rest follow it.
+    pt: f32 = FONT_PT
 }
 
 fn ruler_key(font: u64, text: str, at: u64, end: u64) -> u64 {
@@ -565,19 +574,21 @@ fn Ruler.step(r: Ruler, font: u64, text: str, at: u64) -> (u64, f32) {
     let c = text.byte(at)
     if c < 128 && (at + 1 == text.len() || text.byte(at + 1) < 128) {
         let i = font * 128 + c.to_u64()
-        if i >= r.plain.len() { return (at + 1, FONTS[font].0 * 0.5) }
+        if i >= r.plain.len() { return (at + 1, font_at(font, r.pt).0 * 0.5) }
         let pull = if at + 1 < text.len() && r.pairs.len() > 0 { r.pairs[i * 128 + text.byte(at + 1).to_u64()] } else { 0.0 }
         return (at + 1, r.plain[i] + if pull < 99.0 { pull } else { 0.0 })
     }
     let next = std.text.next_grapheme(text, at)
-    (next, r.other.get(ruler_key(font, text, at, next)) ?? FONTS[font].0 * 0.5)
+    (next, r.other.get(ruler_key(font, text, at, next)) ?? font_at(font, r.pt).0 * 0.5)
 }
 
 /// Measures whatever in `text` is new. With no window, as in tests, everything is half its height wide.
 fn Ruler.learn(mut r: Ruler, page: Editor, paper: Paper) needs { ui.WindowHost } {
     let text = page.buf.text()
+    if r.pt != paper.pt { r.pt = paper.pt; r.plain.clear(); r.pairs.clear(); r.other.clear() }
     if r.plain.is_empty() {
-        for (size, face, _) in FONTS {
+        for font in 0..FONTS.len {
+            let (size, face, _) = font_at(font, r.pt)
             for c in 0..128 {
                 let one = if c == 9 { "    " } else { std.text.from_utf8_lossy([c.to_u8()]) }
                 let w = if r.host == 0 || c < 9 { size * 0.5 } else if c < 32 { 0.0 } else { ui.WindowHost.measure_text(r.host, one, size, face.to_u64(), "") }
@@ -587,7 +598,7 @@ fn Ruler.learn(mut r: Ruler, page: Editor, paper: Paper) needs { ui.WindowHost }
     }
     if r.host != 0 && r.pairs.is_empty() { r.pairs = Vec.filled(FONTS.len * 128 * 128, 100.0f32) }
     for run in paper.runs {
-        let (size, face, _) = FONTS[run.font]
+        let (size, face, _) = font_at(run.font, r.pt)
         let at = run.from
         while at < run.end {
             let c = text.byte(at)
@@ -624,7 +635,7 @@ fn Paper.end_line(mut p: Paper, first: u64, end: u64, y: f64, least: f32) -> f32
     let (h, size, high) = (least, 0.0f32, 0.0f32)
     for i in first..end {
         if p.bits[i].high > 0.0 { high = std.num.max(high, p.bits[i].high + 4.0); continue }
-        let (pt, _, tall) = FONTS[p.runs[p.bits[i].run].font]
+        let (pt, _, tall) = font_at(p.runs[p.bits[i].run].font, p.pt)
         h = std.num.max(h, tall)
         size = std.num.max(size, pt)
     }
@@ -632,7 +643,7 @@ fn Paper.end_line(mut p: Paper, first: u64, end: u64, y: f64, least: f32) -> f32
     let all = std.num.max(h, high)
     let low = high > h * 1.5
     for i in first..end {
-        let (pt, _, tall) = FONTS[p.runs[p.bits[i].run].font]
+        let (pt, _, tall) = font_at(p.runs[p.bits[i].run].font, p.pt)
         p.bits[i].y = y
         p.bits[i].h = all
         p.bits[i].drop = if p.bits[i].high > 0.0 { if low { all - p.bits[i].high - 2.0 } else { (all - p.bits[i].high) / 2.0 } }
@@ -766,7 +777,7 @@ fn Paper.lay_grid(mut p: Paper, text: str, r: Ruler, grid: u64, x: f32, w: f32, 
             let (from, end) = g.cells[row * g.cols + c]
             let start = p.bits.len()
             let fit = std.num.max(xs[c + 1] - xs[c] - CELL_X * 2.0, 1.0)
-            low = std.num.max(low, p.flow(text, r, from, end, xs[c] + CELL_X, fit, down + CELL_Y, FONTS[BODY].2, false, mut next_run) + CELL_Y)
+            low = std.num.max(low, p.flow(text, r, from, end, xs[c] + CELL_X, fit, down + CELL_Y, font_at(BODY, r.pt).2, false, mut next_run) + CELL_Y)
             if !(g.sides[c] is .Right || g.sides[c] is .Center) { continue }
             let i = start
             while i < p.bits.len() {
@@ -786,6 +797,9 @@ fn Paper.lay_grid(mut p: Paper, text: str, r: Ruler, grid: u64, x: f32, w: f32, 
     down
 }
 
+/// How far lists and quotes go in. Their numbers and dots need room too.
+fn Paper.step_in(p: Paper) -> f32 { STEP_IN * std.num.max(p.pt / FONT_PT, 1.0) }
+
 /// Places everything on a page `wide` points wide.
 fn Paper.lay(mut p: Paper, text: str, r: Ruler, wide: f32) {
     p.bits.clear(); p.bands.clear(); p.decos.clear()
@@ -799,11 +813,11 @@ fn Paper.lay(mut p: Paper, text: str, r: Ruler, wide: f32) {
         let w = std.num.max(wide - x, 60.0)
         // A marker with nothing beside it gets a line of its own.
         let alone = mark is .Some(_) && (parts[i] is .Mark { .. } || parts[i] is .Out || parts[i] is .In || parts[i] is .Rule)
-        if alone && std.mem.take(mut mark) is .Some((from, end)) { let m: u64 = 0; y = p.flow(text, r, from, end, x - STEP_IN + 6.0, 200.0, y, FONTS[BODY].2, true, mut m) }
+        if alone && std.mem.take(mut mark) is .Some((from, end)) { let m: u64 = 0; y = p.flow(text, r, from, end, x - p.step_in() + 6.0, 200.0, y, font_at(BODY, r.pt).2, true, mut m) }
         let bands = p.bands.len()
         match parts[i] {
             .Words { from, end, gap, mid } => {
-                y = p.flow(text, r, from, end, x, w, y + gap.to_f64(), FONTS[BODY].2, true, mut next_run)
+                y = p.flow(text, r, from, end, x, w, y + gap.to_f64(), font_at(BODY, r.pt).2, true, mut next_run)
                 for k in bands..p.bands.len() {
                     let b = p.bands[k]
                     if !mid || b.end == b.first { continue }
@@ -813,22 +827,22 @@ fn Paper.lay(mut p: Paper, text: str, r: Ruler, wide: f32) {
             }
             .Code { from, end, gap } => {
                 let top = y + gap.to_f64()
-                y = p.flow(text, r, from, end, x + 14.0, w - 28.0, top + 12.0, FONTS[CODE].2, true, mut next_run) + 12.0
+                y = p.flow(text, r, from, end, x + 14.0, w - 28.0, top + 12.0, font_at(CODE, r.pt).2, true, mut next_run) + 12.0
                 p.decos.push(Deco { x, w, y: top, h: y - top, fill: .Code })
             }
             .Table { at, gap } => y = p.lay_grid(text, r, at, x, w, y + gap.to_f64(), mut next_run)
             .Rule => { y += 22.0; p.decos.push(Deco { x, w, y, h: 1.0, fill: .Rule }); y += 8.0 }
             .Mark { from, end } => mark = .Some((from, end))
-            .In => x += STEP_IN
-            .Out => x -= STEP_IN
-            .Quote { gap, ink } => { y += gap.to_f64(); quotes.push((y, ink)); x += STEP_IN - 8.0 }
-            .EndQuote => { let (top, ink) = quotes.pop() ?? continue; x -= STEP_IN - 8.0; p.decos.push(Deco { x, w: 3.0, y: top, h: y - top, fill: .Bar(ink) }) }
+            .In => x += p.step_in()
+            .Out => x -= p.step_in()
+            .Quote { gap, ink } => { y += gap.to_f64(); quotes.push((y, ink)); x += p.step_in() - 8.0 }
+            .EndQuote => { let (top, ink) = quotes.pop() ?? continue; x -= p.step_in() - 8.0; p.decos.push(Deco { x, w: 3.0, y: top, h: y - top, fill: .Bar(ink) }) }
         }
         if p.bands.len() == bands || !(parts[i] is .Words { .. } || parts[i] is .Code { .. } || parts[i] is .Table { .. }) { continue }
         let .Some((from, end)) = std.mem.take(mut mark) else { continue }
         p.put_mark(text, r, from, end, x, bands)
     }
-    if mark is .Some((from, end)) { let m: u64 = 0; y = p.flow(text, r, from, end, 6.0, 200.0, y, FONTS[BODY].2, true, mut m) }
+    if mark is .Some((from, end)) { let m: u64 = 0; y = p.flow(text, r, from, end, 6.0, 200.0, y, font_at(BODY, r.pt).2, true, mut m) }
     p.parts = move parts
     p.tall = y + PAPER_PAD.to_f64() * 2.0
 }
@@ -846,7 +860,7 @@ fn Paper.put_mark(mut p: Paper, text: str, r: Ruler, from: u64, end: u64, x: f32
     let b = p.bands[band]
     let at = b.first
     let top = if at < b.end { p.bits[at] } else { Bit { from, end, x, w, all: w, y: b.y, h: b.h, drop: 0.0, run: lo } }
-    let tall = FONTS[p.runs[lo].font].2
+    let tall = font_at(p.runs[lo].font, p.pt).2
     let mark = Bit { from, end, x: if p.runs[lo].ink is .Box(_) { x - 22.0 } else { x - w - 3.0 }, w, all: w, y: top.y, h: top.h, drop: (top.h - tall) / 2.0, run: lo }
     p.bits.insert(at, mark) catch { std.NotFound { .. } => return }
     for i in band..p.bands.len() { if i > band { p.bands[i].first += 1 }; p.bands[i].end += 1 }
@@ -961,13 +975,14 @@ pub fn Editor.jump(mut s: Editor, name: str) {
 pub fn Editor.lay_page(mut s: Editor, mut r: Ruler, geo: Geo) needs { ui.WindowHost } {
     if s.data.page.is_empty() { return }
     let wide = paper_w(geo)
-    if s.data.paper.wide != .Some(wide) || s.data.paper.moved {
+    if s.data.paper.wide != .Some(wide) || s.data.paper.pt != geo.pt || s.data.paper.moved {
         // Another width, or a picture turning up further up, keeps the same words at the top.
         let (top, kept) = (s.data.page[0].top, Option<(u64, f64)>.None)
         if s.data.paper.wide is .Some(_) && top > 0.0 && s.data.paper.bands.len() > 0 {
             let band = s.data.paper.bands[std.num.min(s.data.paper.band_at(top), s.data.paper.bands.len() - 1)]
             if band.first < s.data.paper.bits.len() { kept = .Some((s.data.paper.bits[band.first].from, band.y - top)) }
         }
+        s.data.paper.pt = geo.pt
         r.learn(s.data.page[0], s.data.paper)
         s.data.paper.lay(s.data.page[0].buf.text(), r, wide)
         if kept is .Some((at, off)) && s.data.paper.bits.len() > 0 { s.data.page[0].top = s.data.paper.bits[s.data.paper.bit_at(at)].y - off }
@@ -985,7 +1000,7 @@ pub fn Paper.from_source(p: Paper, at: u64) -> u64 {
     found
 }
 
-fn paper_w(geo: Geo) -> f32 { std.num.clamp(geo.w - PAPER_PAD * 2.0, 120.0, PAPER_W) }
+fn paper_w(geo: Geo) -> f32 { std.num.clamp(geo.w - PAPER_PAD * 2.0, 120.0, std.num.max(PAPER_W * geo.pt / FONT_PT, 120.0)) }
 
 // Drawing it.
 
@@ -1056,7 +1071,7 @@ pub fn draw_page(s: Editor, r: Ruler, mut v: ui.View<Msg>, hue: Hues, geo: Geo) 
                     if y > geo.h || y + b.h < 0.0 { continue }
                     from = std.num.min(from, b.from)
                     end = std.num.max(end, b.end)
-                    let (pt, face, tall) = FONTS[run.font]
+                    let (pt, face, tall) = font_at(run.font, r.pt)
                     if run.code { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(left + b.x - 2.0, y + b.drop + 2.0, (if b.end == run.end { b.w } else { b.all }) + 4.0, tall - 4.0), fill: rgb(hue.bar), radius: 3.0 }) }
                     if s.has_hits() {
                         if hit == 0 { hit = first_hit(s.find.hits, b.from) }
@@ -1093,17 +1108,20 @@ pub fn draw_page(s: Editor, r: Ruler, mut v: ui.View<Msg>, hue: Hues, geo: Geo) 
             v.describe(ui.READ_ONLY, shown[0..shown.floor_char_boundary(std.num.min(shown.len(), LEX_MARGIN))])
             v.stack("pictures", ui.Box { h: .Fill }) { mut v => for i in pictures { draw_picture(p, text, p.bits[i], i, mut v, left, (p.bits[i].y - top).to_f32()) } }
         }
+        draw_scroll(s, mut v, hue, geo)
     }
     v.on_input { move ev =>
         let (near, on, link) = p.spot(text, r, ev.x - left, ev.y.to_f64() + top)
         match ev.kind {
             .Down { button: .Left, clicks } => .Send(.Press { at: near, on, extend: ev.mods.shift, clicks })
             .Move if page.dragging => .Send(.Drag { at: near, geo, row: 0 })
-            .Move => if (link > 0) != p.over { .Send(.OverLink(link > 0)) } else { .Pass }
+            .Move if (link > 0) != p.over => .Send(.OverLink(link > 0))
+            .Move if !page.over => .Send(.OverText(true))
+            .Leave if page.over => .Send(.OverText(false))
             .Up { .. } if page.dragging && link > 0 && page.sel.is_empty() && !ev.mods.shift => .Send(.Follow { link: link - 1, geo })
             .Up { .. } | .Cancel => .Send(.Release)
             .Wheel { dx, dy, precise } => {
-                let k: f32 = if precise { 1.0 } else { LINE_H * 3.0 }
+                let k: f32 = if precise { 1.0 } else { geo.line() * 3.0 }
                 .Send(.Wheel { dx: dx * k, dy: dy * k, geo })
             }
             .Key { key, .. } if window_key(key, ev.mods) => .Pass

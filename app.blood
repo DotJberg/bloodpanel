@@ -70,6 +70,7 @@ pub struct App {
     pub list: bool = false
     pub side: Side = .Files
     pub theme: Theme = .System
+    pub tip: Option<Tip> = .None
     /// Set once the window has drawn its first frame.
     pub icons: bool = false
     /// Whether the Mac is set to light, from `mac_prefs`, which is where macOS keeps that.
@@ -105,6 +106,33 @@ pub struct App {
     pub w: f32 = 1000.0
     pub h: f32 = 720.0
     pub cw: f32 = 8.0
+    /// Size of the text in files, in points.
+    pub pt: f32 = FONT_PT
+}
+
+/// The smallest and the largest text, in points.
+const PT_LEAST: f32 = 9.0
+const PT_MOST: f32 = 32.0
+
+/// Makes the text in files larger or smaller, with the same lines at the top.
+pub fn App.zoom(mut a: App, to: f32) {
+    let pt = std.num.clamp(std.f32.round(to), PT_LEAST, PT_MOST)
+    for i in 0..a.files.len() { a.files[i].rescale(a.pt, pt) }
+    a.cw *= pt / a.pt
+    a.pt = pt
+}
+
+/// Keeps the same lines at the top when the text goes from one size to another.
+fn Editor.rescale(mut s: Editor, was: f32, pt: f32) {
+    if was == pt { return }
+    let (old, new) = (Geo { w: 1.0, h: 1.0, cw: 1.0, pt: was }, Geo { w: 1.0, h: 1.0, cw: 1.0, pt })
+    let across = (pt / was).to_f64()
+    s.top *= (new.line() / old.line()).to_f64()
+    s.left *= across
+    s.data.top *= (new.row() / old.row()).to_f64()
+    s.data.left *= across
+    // A page keeps its place when it's laid out again.
+    if s.data.view == .Record && s.data.page.len() > 0 { s.data.page[0].top *= (new.line() / old.line()).to_f64() }
 }
 
 /// A message under the file on screen, or in its place when there is none.
@@ -207,9 +235,9 @@ fn App.list_key(mut a: App, key: ui.KeyIn, geo: Geo, h: f32, mut cmds: ui.Cmds<M
         .Enter | .Space => {
             let stay = key is .Space
             match rows[at] {
-                .Unsaved(i) => a.todo = .Some(.Open { path: a.files[i].path.clone(), diff: false, geo })
-                .Changed(i) => a.todo = .Some(.Open { path: a.changes[i].path.clone(), diff: true, geo })
-                .Item(i) => { if a.items[i].folder { a.fold(a.items[i].path.clone()); stay = true } else { a.todo = .Some(.Open { path: a.items[i].path.clone(), diff: false, geo }) } }
+                .Unsaved(i) => a.todo = .Some(.Open { path: a.files[i].path.clone(), diff: false })
+                .Changed(i) => a.todo = .Some(.Open { path: a.changes[i].path.clone(), diff: true })
+                .Item(i) => { if a.items[i].folder { a.fold(a.items[i].path.clone()); stay = true } else { a.todo = .Some(.Open { path: a.items[i].path.clone(), diff: false }) } }
                 .Heading(_) => ()
             }
             if !stay { cmds.focus(EDITOR()) }
@@ -244,6 +272,14 @@ fn App.list_to(mut a: App, to: u64, h: f32) {
     let top = if to == 1 { 0.0 } else { y }
     a.list_top = std.num.clamp(a.list_top, std.num.min(y + ROW_H.to_f64() - h.to_f64(), top), top)
     a.list_top = std.num.max(a.list_top, 0.0)
+}
+
+/// Scrolls the list to the file on screen, if it's in there.
+fn App.list_to_here(mut a: App) {
+    if a.at >= a.files.len() { return }
+    let want = "${if a.side == .Files { "f" } else { "c" }}${a.files[a.at].path}"
+    let rows = a.rows()
+    for i in 0..rows.len() { if a.row_key(rows[i]) == want { a.list_to(i, list_h(a.h)); return } }
 }
 
 fn App.fold(mut a: App, move path: str) {
@@ -285,7 +321,7 @@ fn App.refresh(mut a: App, move found: Fresh) {
 }
 
 /// Goes where a link on the page leads: a heading, a web page, or another file.
-fn App.follow(mut a: App, link: u64, geo: Geo) {
+fn App.follow(mut a: App, link: u64) {
     if link >= a.files[a.at].data.paper.links.len() { return }
     let to = a.files[a.at].data.paper.links[link].clone()
     let low = std.text.ascii_lower_str(to)
@@ -302,7 +338,7 @@ fn App.follow(mut a: App, link: u64, geo: Geo) {
     }
     if path.contains(":") { a.files[a.at].bar = .Note("BloodPanel can't open links like $to."); return }
     let full = a.linked(path)
-    a.todo = .Some(.Follow { path: move full, part: move part, geo, to: if spot is .Some((line, col)) { .Some(Goto { line: line.saturating_sub(1), col: col.saturating_sub(1) }) } else { .None } })
+    a.todo = .Some(.Follow { path: move full, part: move part, to: if spot is .Some((line, col)) { .Some(Goto { line: line.saturating_sub(1), col: col.saturating_sub(1) }) } else { .None } })
 }
 
 /// The path that a page means by `path`. A slash in front is the top of the project, like it is on GitHub.
@@ -325,6 +361,16 @@ fn App.main_id(a: App) -> ui.Id { if a.search.open { SEARCH() } else { EDITOR() 
 fn App.idle_id(a: App) -> ui.Id { if a.list { LIST() } else { a.start_id() } }
 
 pub fn App.on(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    match msg {
+        .Tip { text, at } => {
+            if !(a.tip is .Some(tip) && tip.text == text && tip.at == at) { a.tip = .Some(Tip { text: text.clone(), at }) }
+            return
+        }
+        .TipDue => { if std.mem.take(mut a.tip) is .Some(tip) { tip.shows = true; a.tip = .Some(move tip) }; return }
+        // These come by themselves.
+        .Tick | .Fresh(_) | .Answer(_) | .Pictured { .. } | .Size { .. } | .SaveMore => ()
+        _ => a.tip = .None
+    }
     if a.search_on(msg, mut cmds) || a.tabs_on(msg, mut cmds) || a.settings_on(msg, mut cmds) { return }
     match move msg {
         // Ask about whatever is left once that's done.
@@ -347,28 +393,29 @@ pub fn App.on(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             a.back.clear()
             // A second click keeps the tab.
             if a.at < a.files.len() && a.files[a.at].path == path && a.preview == path && !a.search.open { a.preview = "" }
-            a.todo = .Some(.Open { path: move path, diff, geo })
+            a.todo = .Some(.Open { path: move path, diff })
             cmds.focus(EDITOR())
         }
         .NextChange { back, geo } => {
-            a.search.open = false
+            // What's in the message was for the results.
+            let geo = if a.search.open { a.search.open = false; layout(a, a.w, a.h, a.cw).geo } else { geo }
             a.back.clear()
             cmds.focus(EDITOR())
             if a.at < a.files.len() && a.files[a.at].next_change(back, geo) { return }
-            a.todo = .Some(.NextFile { back, geo })
+            a.todo = .Some(.NextFile(back))
         }
         .Choose(pick) => a.pick = .Some(pick)
         .Take { path, geo } => {
-            a.todo = .Some(.Take { path: move path, geo })
+            a.todo = .Some(.Take(move path))
             cmds.focus(EDITOR())
         }
-        .Follow { link, geo } => if a.at < a.files.len() {
+        .Follow { link, .. } => if a.at < a.files.len() {
             a.files[a.at].on(.Release, mut cmds)
-            a.follow(link, geo)
+            a.follow(link)
         }
         .Back(geo) => {
             let path = a.back.pop() ?? return
-            a.todo = .Some(.Open { path: move path, diff: false, geo })
+            a.todo = .Some(.Open { path: move path, diff: false })
             cmds.focus(EDITOR())
         }
         .Fold(path) => {
@@ -384,11 +431,17 @@ pub fn App.on(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             if a.side != side { a.list_top = 0.0 }
             a.side = side
             a.list = true
+            a.list_to_here()
             cmds.focus(LIST())
         }
         .Tick => {
             if a.todo is .None { a.todo = .Some(.LookAround) }
             if a.at < a.files.len() { a.files[a.at].on(.Tick, mut cmds) }
+        }
+        .Zoom(by) => {
+            a.zoom(if by == 0 { FONT_PT } else { a.pt + by.to_f32() })
+            if a.at < a.files.len() && a.files[a.at].data.view == .Text { let geo = layout(a, a.w, a.h, a.cw).geo; a.files[a.at].clamp(geo) }
+            a.todo = .Some(.SaveSettings)
         }
         .ToggleList => if a.root != "" {
             a.list = !a.list
@@ -413,7 +466,7 @@ pub fn App.on(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             if std.mem.take(mut a.starting) && a.at >= a.files.len() && a.picked == "" && !a.search.open && !a.choosing {
                 if a.changes.is_empty() { cmds.focus(a.idle_id()) } else {
                     a.side = .Changes
-                    a.todo = .Some(.NextFile { back: false, geo: layout(a, a.w, a.h, a.cw).geo })
+                    a.todo = .Some(.NextFile(false))
                     cmds.focus(EDITOR())
                 }
             }

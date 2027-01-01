@@ -126,7 +126,7 @@ pub fn App.ready(mut a: App) needs { std.sys.Fs } {
     if a.files[a.at].data.look { a.files[a.at].look_again(layout(a, a.w, a.h, a.cw).geo) }
     if a.files[a.at].data.view != .Text {
         a.files[a.at].index()
-        a.files[a.at].settle()
+        a.files[a.at].settle(layout(a, a.w, a.h, a.cw).geo.line())
     }
     if a.files[a.at].data.view == .Page { a.files[a.at].make_paper(); a.find_pictures() }
     a.files[a.at].find_all()
@@ -203,7 +203,7 @@ fn Editor.ready_record(mut s: Editor, geo: Geo) needs { std.sys.Fs } {
     } else { s.record(row) }
     s.data.make_page(json, wide)
     if s.data.made is .None && s.data.is_table() && s.data.col < s.data.tops.len() && s.data.page.len() > 0 {
-        top = s.data.page[0].buf.line_of(s.data.tops[s.data.col]).to_f64() * LINE_H.to_f64()
+        top = s.data.page[0].buf.line_of(s.data.tops[s.data.col]).to_f64() * geo.line().to_f64()
     }
     s.data.made = .Some((row, wide))
     s.data.page[0].top = top
@@ -274,6 +274,7 @@ fn App.bring(mut a: App, path: str) -> Result<(), str> needs { std.sys.Fs } {
     } else {
         let file = open(path)?
         if file.stamp is .None { file.show_deleted() }
+        file.rescale(FONT_PT, a.pt)
         a.files.push(move file)
         a.at = a.files.len() - 1
     }
@@ -283,19 +284,33 @@ fn App.bring(mut a: App, path: str) -> Result<(), str> needs { std.sys.Fs } {
 }
 
 /// Shows a file, with its changes when `diff` is set.
-pub fn App.show(mut a: App, path: str, diff: bool, geo: Geo, to: Option<Goto> = .None) needs { std.sys.Fs } {
+pub fn App.show(mut a: App, path: str, diff: bool, to: Option<Goto> = .None) needs { std.sys.Fs } {
     if a.bring(path) is .Err(why) { a.search.open = false; a.say("Couldn't open that file: $why."); return }
-    if to is .Some(spot) {
-        if spot.word != "" { a.files[a.at].find.open = true }
-        let room = layout(a, a.w, a.h, a.cw).geo
-        a.files[a.at].goto(spot, room)
-    }
+    if to is .Some(spot) && spot.word != "" { a.files[a.at].find.open = true }
+    // The one from before was for what this took the place of.
+    let geo = layout(a, a.w, a.h, a.cw).geo
+    if to is .Some(spot) { a.files[a.at].goto(spot, geo) }
     if diff { a.files[a.at].show_as(.Text, geo) }
     if diff && a.files[a.at].stops() > 0 { a.files[a.at].show_stop(0, geo) }
+    a.find_in_list()
+}
+
+/// Unfolds the folders that the file on screen is in, and scrolls the list to it.
+fn App.find_in_list(mut a: App) needs { std.sys.Fs } {
+    let path = a.files[a.at].path.clone()
+    if a.root == "" || !std.path.is_under_in(.Posix, path, a.root) { return }
+    let dir: str = std.path.parent(path) ?? return
+    let more = false
+    while dir.len() > a.root.len() {
+        if a.unfolded.insert(dir.clone()) { more = true }
+        dir = std.path.parent(dir) ?? break
+    }
+    if more { a.items = list_folder(a.root, 0, a.unfolded) }
+    a.list_to_here()
 }
 
 /// Shows the next or previous file that changed, around the end, at its first or last change.
-fn App.next_file(mut a: App, back: bool, geo: Geo) needs { std.sys.Fs } {
+fn App.next_file(mut a: App, back: bool) needs { std.sys.Fs } {
     let order = a.in_order()
     let n = order.len()
     let here = if a.at < a.files.len() { a.files[a.at].path.clone() } else { "" }
@@ -307,22 +322,23 @@ fn App.next_file(mut a: App, back: bool, geo: Geo) needs { std.sys.Fs } {
         let i = if at is .Some(i) { if back { i + n - k } else { i + k } } else if back { gap + n - k } else { gap + k - 1 }
         let path = a.changes[order[i % n]].path.clone()
         if a.bring(path) is .Err(why) { if skipped == "" { skipped = "Skipped ${a.short(path)}: $why." }; continue }
-        a.show(path, true, geo)
+        a.show(path, true)
+        let geo = layout(a, a.w, a.h, a.cw).geo
         let last = a.files[a.at].stops()
         if back && last > 0 { a.files[a.at].show_stop(last - 1, geo) }
         if skipped != "" { a.say(skipped) }
         a.picked = ""
-        if a.side == .Changes { a.list_to(a.picked_row(a.rows()), list_h(a.h)) }
+        a.list_to_here()
         return
     }
     if skipped != "" { a.say(skipped) }
     // There's only this file, so start over in it.
     let m = if a.at < a.files.len() { a.files[a.at].stops() } else { 0 }
-    if m > 0 { a.files[a.at].show_stop(if back { m - 1 } else { 0 }, geo) }
+    if m > 0 { let geo = layout(a, a.w, a.h, a.cw).geo; a.files[a.at].show_stop(if back { m - 1 } else { 0 }, geo) }
 }
 
 /// Opens a file or a folder from anywhere. A folder gets this window if it's still empty.
-fn App.take(mut a: App, path: str, geo: Geo) needs { std.sys.Fs } {
+fn App.take(mut a: App, path: str) needs { std.sys.Fs } {
     let st = stat_real(path)
     let full: str = std.sys.Fs.resolve(path) ?? path.clone()
     if st is .Some(f) && f.kind is .Dir {
@@ -333,7 +349,7 @@ fn App.take(mut a: App, path: str, geo: Geo) needs { std.sys.Fs } {
         // It may be open under another name already, and two copies could each have their own edits.
         let name = full.clone()
         for file in a.files { let real: str = std.sys.Fs.resolve(file.path) ?? continue; if real == full { name = file.path.clone() } }
-        a.show(name, false, geo)
+        a.show(name, false)
         a.remember(full)
     } else {
         a.say("There's nothing at $path any more.")
@@ -369,14 +385,14 @@ fn App.read_recent(mut a: App) needs { std.sys.Fs } {
 }
 
 /// Opens a file that a page links to, and remembers the way back.
-fn App.show_link(mut a: App, path: str, part: str, geo: Geo, to: Option<Goto>) needs { std.sys.Fs } {
+fn App.show_link(mut a: App, path: str, part: str, to: Option<Goto>) needs { std.sys.Fs } {
     let st = stat_real(path)
     if !(st is .Some(f) && f.kind is .File) {
         a.files[a.at].bar = .Note(if st is .None { "There's no file at ${a.short(path)}." } else { "${a.short(path)} is a folder. Choose it in the file list instead." })
         return
     }
     let from = a.files[a.at].path.clone()
-    a.show(path, false, geo, to)
+    a.show(path, false, to)
     if a.files[a.at].path == from { return }
     a.back.push(move from)
     a.files[a.at].data.paper.anchor = part.clone()
@@ -559,6 +575,11 @@ pub fn App.read_settings(mut a: App, home: str) needs { std.sys.Fs } {
     if saved is .Some(bytes) {
         let text = std.text.from_utf8_lossy(bytes)
         a.web_images = !text.contains("\"web_images\": false")
+        let at = (text.find("\"text_size\": ") ?? text.len()) + 13
+        let end = at
+        while end < text.len() && text.byte(end) >= '0' && text.byte(end) <= '9' { end += 1 }
+        let size: Option<u64> = if end > at && end < at + 3 { try std.text.parse_u64(text[at..end]) } else { .None }
+        if size is .Some(pt) { a.zoom(pt.to_f32()) }
         a.theme = if text.contains("\"theme\": \"light\"") { .Light } else if text.contains("\"theme\": \"dark\"") { .Dark } else { .System }
     }
     a.check_mac()
@@ -581,17 +602,17 @@ fn App.save_settings(mut a: App) needs { std.sys.Fs } {
     let name = match a.theme { .System => "system", .Light => "light", .Dark => "dark" }
     let dir: Option<str> = try std.path.parent(a.settings)
     let saved = dir is .Some(up) && (try std.sys.Fs.make_dir_all(up)) is .Ok(_)
-        && (try std.sys.Fs.write_atomic(a.settings, "{\n  \"theme\": \"$name\",\n  \"web_images\": ${a.web_images}\n}\n")) is .Ok(_)
+        && (try std.sys.Fs.write_atomic(a.settings, "{\n  \"theme\": \"$name\",\n  \"web_images\": ${a.web_images},\n  \"text_size\": ${a.pt.to_u64()}\n}\n")) is .Ok(_)
     if !saved { a.say("That changed, but BloodPanel couldn't save it for next time.") }
 }
 
 /// Carries out whatever the last message asked for.
 pub fn App.perform(mut a: App, mut cmds: ui.Cmds<Msg>, host: u64) needs { ui.WindowHost, std.sys.Fs, std.os.Libc } {
     match std.mem.take(mut a.todo) {
-        .Some(.Open { path, diff, geo, to }) => a.show(path, diff, geo, to)
-        .Some(.Follow { path, part, geo, to }) => a.show_link(path, part, geo, to)
-        .Some(.NextFile { back, geo }) => a.next_file(back, geo)
-        .Some(.Take { path, geo }) => a.take(path, geo)
+        .Some(.Open { path, diff, to }) => a.show(path, diff, to)
+        .Some(.Follow { path, part, to }) => a.show_link(path, part, to)
+        .Some(.NextFile(back)) => a.next_file(back)
+        .Some(.Take(path)) => a.take(path)
         .Some(.List) => a.items = list_folder(a.root, 0, a.unfolded)
         .Some(.Swap) => a.swap_ticked()
         .Some(.SaveAll(closing)) => if a.save_all(closing) { a.close_next(mut cmds) }
@@ -606,7 +627,7 @@ pub fn App.perform(mut a: App, mut cmds: ui.Cmds<Msg>, host: u64) needs { ui.Win
     a.ready_page(host)
     if a.files[a.at].closing == .Nothing || a.files[a.at].buf.dirty() { return }
     if std.mem.replace(mut a.files[a.at].closing, .Nothing) == .Window { a.close_next(mut cmds); return }
-    a.close_tab(a.files[a.at].path.clone(), layout(a, a.w, a.h, a.cw).geo, mut cmds)
+    a.close_tab(a.files[a.at].path.clone(), mut cmds)
     a.perform(mut cmds, host)
 }
 
@@ -621,7 +642,7 @@ fn Editor.perform(mut s: Editor, host: u64) needs { ui.WindowHost, std.sys.Fs, s
         .CheckDisk => { s.check_disk(); s.check_head() }
         .Reload => s.reload()
         .KeepMine => { s.stamp = stamp_of(s.path); s.buf.mark_unsaved() }
-        .Open { .. } | .Follow { .. } | .NextFile { .. } | .Take { .. } | .List | .Swap | .SaveAll(_) | .SaveMore | .SaveSettings | .LookAround => ()
+        .Open { .. } | .Follow { .. } | .NextFile(_) | .Take(_) | .List | .Swap | .SaveAll(_) | .SaveMore | .SaveSettings | .LookAround => ()
     }
     s.compare()
 }

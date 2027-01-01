@@ -91,6 +91,13 @@ test "a file that isn't a table opens as text" {
     assert csv_of("").data.view == .Text
 }
 
+test "a table only shows a few decimals, and a cell keeps all of them" {
+    for (text, shown) in [("0.5", "0.5"), ("-3.123456789012", "-3.123456"), ("0.12345678", "0.12345678"), ("1.234567890123e-5", "1.234567890123e-5"), ("12345678901234", "12345678901234"), ("v1.123456789012", "v1.123456789012")] {
+        let cell = cell_of(text, false)
+        assert cell.text == text && cell.text[0..cell.stop()] == shown
+    }
+}
+
 test "numbers are told apart from dates and words" {
     for yes in ["0", "-3", "+1.5", ".5", "1e-9", "6.02E23"] { assert is_number(yes) }
     for no in ["", "-", "2024-01-01", "e5", "12px", "1,5"] { assert !is_number(no) }
@@ -98,7 +105,7 @@ test "numbers are told apart from dates and words" {
 
 test "a record reads like text" {
     let (text, _) = paged("{\"id\":7,\"messages\":[{\"role\":\"user\",\"content\":\"one\\ntwo\"},{\"role\":\"bot\",\"content\":\"\"}],\"v\":[1, 2],\"x\":{},\"n\":null}", 80)
-    assert text == "id: 7\nmessages:\n  - role: user\n    content:\n      one\n      two\n  - role: bot\n    content: \"\"\nv: [1, 2]\nx: {}\nn: null"
+    assert text == "id: 7\nmessages:\n  - role: user\n    content:\n      one\n      two\n\n  - role: bot\n    content: \"\"\nv: [1, 2]\nx: {}\nn: null"
     let (odd, _) = paged("not json", 80)
     assert odd == "not json"
 }
@@ -157,7 +164,7 @@ test "clicking picks a cell, and a double click opens its record" {
             a.w = W
             a.h = H
             a.ready()
-            let (x, y) = (layout(a, W, H, 8.0).gutter + 60.0, TITLE_H + HEADER_H + HEAD_H + ROW_H + 5.0)
+            let (x, y) = (layout(a, W, H, 8.0).gutter + 60.0, TITLE_H + TABS_H + 28.0 + ROW_H + 5.0)
             feed_app(mut a, [.Down { x, y }, .Up { x, y }])
             assert a.files[0].data.row == 1
             assert a.files[0].data.col == 1
@@ -373,6 +380,14 @@ test "YAML mistakes are explained where they are" {
     assert say("a: \"x\n").1 == "This quote is never closed."
     assert say("a: *b\n").0 == "*b\n"
     assert say("a: b: c\n").1 == "This colon can't be here. If it's part of the text, put quotes around the text."
+    assert say("a: \"x\" y\n").1 == "There's something extra after the value."
+    assert say("a:\n  - 1\n   b: 2\n") == (": 2", "This line is indented too far, or there's a colon too many.")
+    assert say("a: @x\n").1 == "Text can't start with this character. Put quotes around the text."
+    assert say("a: - b\n").1 == "A list can't start here. Put it on the next line."
+    // The parser's own words only show for what hardly anyone writes.
+    for text in ["- a\nb: 1\n", "a: 1\n  b: 2\n", "a\nb: 1\n", "a: `x`\n", "a: [1, 2]]\n", "a: {b: 1}}\n", "a: %x\n", "a: 'x'y\n", "a:\n  - b\n c: 1\n", "- a\n-b\n- c: 1\n", "a: 1\nb\n", "a: [b c: d, {]\n", "a: !\n b: c\n  d\n"] {
+        assert !say(text).1.contains("allow this here (")
+    }
 }
 
 test "TOML mistakes are explained where they are" {

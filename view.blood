@@ -4,7 +4,10 @@ namespace bloodpanel
 pub const FONT_PT: f32 = 13.0
 const PAD: f32 = 12.0
 const BAR_H: f32 = 44.0
-const HEADER_H: f32 = 40.0
+/// Width of the strip that scrolls what is beside it.
+const SCROLL_W: f32 = 12.0
+/// Room at both ends of the title, for the window's own buttons.
+const TITLE_EDGE: f32 = 88.0
 /// Height of the names above the two versions of a file.
 const SIDES_H: f32 = 22.0
 /// The strip with the window's own buttons. macOS moves the window when it's dragged here, and holds
@@ -13,9 +16,9 @@ pub const TITLE_H: f32 = 32.0
 /// Limits for dragging the edge of the file list.
 const LIST_MIN_W: f32 = 140.0
 const MAIN_MIN_W: f32 = 400.0
-/// Room in the header for everything, and for whole words.
-const ROOMY_W: f32 = 650.0
-const TIGHT_W: f32 = 430.0
+/// From this width, the tabs and what belongs to the file share one row. The tabs keep this much of it.
+const ONE_ROW_W: f32 = 700.0
+const TABS_LEAST: f32 = 260.0
 /// Extra room beside the line numbers for the revert buttons, while changes show.
 const REVERT_W: f32 = 20.0
 /// Below this width the two versions of a file go in one column instead of side by side.
@@ -26,7 +29,7 @@ const LEX_MARGIN: u64 = 4096
 pub fn EDITOR() -> ui.Id { ui.key("root").child("all").child("body").child("main").child("editor") }
 pub fn BAR() -> ui.Id { ui.key("root").child("all").child("body").child("main").child("bar") }
 
-pub fn mono() -> ui.Font { ui.Font.sized(FONT_PT, ui.FACE_MONO) }
+pub fn mono(pt: f32) -> ui.Font { ui.Font.sized(pt, ui.FACE_MONO) }
 
 fn number_w(most: u64, cw: f32) -> f32 { std.num.max("$most".len(), 3).to_f32() * cw + PAD * 2.0 }
 
@@ -37,9 +40,11 @@ pub struct Layout {
     /// Where the pane starts, past the file list, and how wide it is.
     x: f32
     pane: f32
-    /// Height of the tabs, when there are any.
+    /// Height of the row with the tabs, and of the one below it for the file's controls when they
+    /// don't fit beside the tabs. `joined` when they do.
     tabs: f32
     header: f32
+    joined: bool
     /// Height of the bar that finds text, when it's open.
     find: f32
     gutter: f32
@@ -50,17 +55,23 @@ pub struct Layout {
 }
 
 pub fn layout(a: App, w: f32, tall: f32, cw: f32) -> Layout {
-    let tabs = a.tabs_h()
-    let h = std.num.max(tall - TITLE_H - tabs, 1.0)
     let x = if a.list { std.num.clamp(a.list_w, LIST_MIN_W, std.num.max(w - MAIN_MIN_W, LIST_MIN_W)) } else { 0.0 }
     let pane = w - x
-    if a.search.open || a.at >= a.files.len() { return Layout { geo: Geo { w: pane, h, cw, wide: pane >= SIDE_BY_SIDE_W }, x, pane, tabs, header: 0.0, find: 0.0, gutter: 0.0, sides: 0.0, old_w: 0.0 } }
+    let wide = pane >= SIDE_BY_SIDE_W
+    let file = !a.search.open && a.at < a.files.len()
+    let controls = file && a.has_controls(a.files[a.at])
+    let joined = pane >= ONE_ROW_W || a.tabs_h() == 0.0
+    let tabs = if a.tabs_h() > 0.0 || a.lead_w() > 0.0 || (controls && joined) { TABS_H } else { 0.0 }
+    let header = if controls && !joined { TABS_H } else { 0.0 }
+    let h = std.num.max(tall - TITLE_H - tabs - header, 1.0)
+    // Results keep their size, like the file list.
+    if !file { return Layout { geo: Geo { w: pane, h, cw: cw * FONT_PT / a.pt, wide }, x, pane, tabs, header, joined, find: 0.0, gutter: 0.0, sides: 0.0, old_w: 0.0 } }
     let s = a.files[a.at]
-    let header = if a.root != "" || a.back.len() > 0 || !(s.base is .None) || !s.conflicts.is_empty() || s.data.has_views() || (s.data.hidden && s.data.problems.len() > 0) { HEADER_H } else { 0.0 }
+    let geo = Geo { w: 1.0, h: 1.0, cw, wide, pt: a.pt }
     let bar = if s.bar is .None && !s.has_strip() { 0.0 } else { BAR_H }
     let find = s.find_h()
-    let wide = pane >= SIDE_BY_SIDE_W
-    let old_w = if s.data.view == .Text && s.diffing && wide && !(s.base is .None) { std.f32.floor(pane / 2.0) } else { 0.0 }
+    let inside = pane - SCROLL_W
+    let old_w = if s.data.view == .Text && s.diffing && wide && !(s.base is .None) { std.f32.floor(inside / 2.0) } else { 0.0 }
     let gutter = match s.data.view {
         .Text => number_w(s.buf.lines(), cw) + if s.diffing { REVERT_W } else { 0.0 }
         .Table => number_w(s.data.count, cw)
@@ -68,7 +79,7 @@ pub fn layout(a: App, w: f32, tall: f32, cw: f32) -> Layout {
         .Page => 0.0
     }
     let sides = if old_w > 0.0 { SIDES_H } else { 0.0 }
-    Layout { geo: Geo { w: std.num.max(pane - old_w - gutter, 1.0), h: std.num.max(h - bar - header - find - sides, LINE_H), cw, wide }, x, pane, tabs, header, find, gutter, sides, old_w }
+    Layout { geo: Geo { w: std.num.max(inside - old_w - gutter, 1.0), h: std.num.max(h - bar - find - sides, geo.line()), ..geo }, x, pane, tabs, header, joined, find, gutter, sides, old_w }
 }
 
 /// Where the caret is in the window, so input methods can put their own popup next to it.
@@ -77,31 +88,35 @@ pub fn caret_rect(a: App, w: f32, h: f32, cw: f32) -> ui.Rect {
     let at = layout(a, w, h, cw)
     let s = a.files[a.at]
     let line = s.buf.line_of(s.sel.caret)
-    let y = (row_of(s.gaps(at.geo), line).to_f64() * LINE_H.to_f64() - s.top).to_f32() + TITLE_H + at.tabs + at.header + at.find + at.sides
+    let y = (row_of(s.gaps(at.geo), line).to_f64() * at.geo.line().to_f64() - s.top).to_f32() + TITLE_H + at.tabs + at.header + at.find + at.sides
     ui.Rect.new(
         at.x + at.old_w + at.gutter + s.buf.col_of(line, s.sel.caret).to_f32() * cw - s.left.to_f32(),
-        std.num.clamp(y, 0.0, h), 2.0, LINE_H)
+        std.num.clamp(y, 0.0, h), 2.0, at.geo.line())
 }
 
 pub fn draw(a: App, mut v: ui.View<Msg>) {
     let hue = a.hues()
-    let cw = std.num.max(v.measure_text("0000000000", mono()) / 10.0, 1.0)
+    let cw = std.num.max(v.measure_text("0000000000", mono(a.pt)) / 10.0, 1.0)
     let at = layout(a, v.width(), v.height(), cw)
     let back = v.style(ui.Style { bg: .Some(rgb(hue.page)) })
     v.stack("root", ui.Box { h: .Fill }) { mut v =>
         v.col("all", ui.Box { h: .Fill, style: back }) { mut v =>
             let look = v.style(ui.Style { bg: .Some(rgb(hue.side)) })
             v.row("title", ui.Box { h: .Fixed(TITLE_H), align: .Center, style: look }) { mut v =>
-                let words = v.style(ui.Style { color: .Some(rgb(hue.soft)), font: ui.Font.aligned(12.0, ui.FACE_SEMIBOLD, .Center) })
-                let file = if a.at < a.files.len() { "${a.files[a.at].name}${if a.files[a.at].buf.dirty() { " \u{2014} edited" } else { "" }}" } else { "" }
-                v.text_box("name", if a.root == "" { if file == "" { "BloodPanel" } else { move file } } else { std.path.file_name(a.root) ?? a.root.clone() }, .Fill, .Hug, words)
+                let font = ui.Font.aligned(12.0, ui.FACE_SEMIBOLD, .Center)
+                let (path, rest) = a.title()
+                let room = v.width() - TITLE_EDGE * 2.0
+                while v.measure_text("$path$rest", font) > room { path = shorter(path) ?? break }
+                v.spacer("a", .Fixed(TITLE_EDGE), .Fixed(1.0))
+                v.text_box("name", "$path$rest", .Fill, .Hug, v.style(ui.Style { color: .Some(rgb(hue.soft)), font }))
+                v.spacer("b", .Fixed(TITLE_EDGE), .Fixed(1.0))
             }
             v.row("body", ui.Box { h: .Fill }) { mut v =>
                 if a.list { draw_list(a, mut v, hue, at.geo, at.x) }
                 v.col("main", ui.Box { h: .Fill }) { mut v => draw_main(a, mut v, hue, at) }
             }
         }
-        if a.choosing { draw_settings(a, mut v, hue) } else { draw_tip(a, mut v, hue, at) }
+        if a.choosing { draw_settings(a, mut v, hue) } else if a.tip is .Some(tip) && tip.shows { draw_tip(tip, mut v, hue) }
     }
     if a.choosing { return }
     v.key(.Char { ch: 'b' }, ui.Mods { cmd: true }, .ToggleList)
@@ -120,6 +135,9 @@ pub fn draw(a: App, mut v: ui.View<Msg>) {
     for back in [false, true] { v.key(.F { n: 7 }, ui.Mods { shift: back }, .NextChange { back, geo: at.geo }) }
     v.key(.Char { ch: 'o' }, ui.Mods { cmd: true }, .Choose(.Either))
     v.key(.Char { ch: ',' }, ui.Mods { cmd: true }, .Settings(true))
+    // Plus is on the same key as the equals sign, with or without Shift.
+    let sizes: [(u32, i64); 5] = [('=', 1), ('+', 1), ('-', -1), ('_', -1), ('0', 0)]
+    for (ch, by) in sizes { for shift in [false, true] { v.key(.Char { ch }, ui.Mods { cmd: true, shift }, .Zoom(by)) } }
     v.key(.Char { ch: 'w' }, ui.Mods { cmd: true }, .TabCloseHere)
     v.key(.Char { ch: 't' }, ui.Mods { cmd: true, shift: true }, .TabReopen)
     for back in [false, true] {
@@ -131,21 +149,48 @@ pub fn draw(a: App, mut v: ui.View<Msg>) {
     }
     for n in 1..10 { v.key(.Char { ch: '0' + n.to_u32() }, ui.Mods { cmd: true }, .TabNumber(n)) }
     if a.back.len() > 0 { v.key(.Char { ch: '[' }, ui.Mods { cmd: true }, .Back(at.geo)) }
-    // Saving works from a search box too.
+    // These work from the file list and a search box too.
     v.key(.Char { ch: 's' }, ui.Mods { cmd: true }, .Key { key: .Char { ch: 's' }, mods: ui.Mods { cmd: true }, geo: at.geo })
+    v.key(.Char { ch: 'd' }, ui.Mods { cmd: true }, .Key { key: .Char { ch: 'd' }, mods: ui.Mods { cmd: true }, geo: at.geo })
+    v.key(.Char { ch: 'v' }, ui.Mods { cmd: true, shift: true }, .Key { key: .Char { ch: 'v' }, mods: ui.Mods { cmd: true, shift: true }, geo: at.geo })
+    v.key(.F { n: 8 }, ui.Mods {}, .NextProblem(at.geo))
+}
+
+/// What the strip at the top says: the file's path, and the rest, which always shows whole.
+fn App.title(a: App) -> (str, str) {
+    let folder: str = std.path.file_name(a.root) ?? a.root.clone()
+    if a.search.open || a.at >= a.files.len() { return (if folder == "" { "BloodPanel" } else { move folder }, "") }
+    let s = a.files[a.at]
+    let path = a.short(s.path)
+    if a.home != "" && path.starts_with("${a.home}/") { path = "~${path[a.home.len()..path.len()]}" }
+    (move path, "${if folder != "" { " \u{2014} $folder" } else { "" }}${if s.buf.dirty() { " \u{2014} edited" } else { "" }}")
+}
+
+/// A path without the folder it starts with. Without any folders left, a shorter name.
+fn shorter(path: str) -> Option<str> {
+    let from = if path.starts_with("\u{2026}/") { 4 } else { 0 }
+    let slash: u64 = path[from..path.len()].find("/") ?? path.len()
+    if from + slash + 1 < path.len() { return .Some("\u{2026}/${path[from + slash + 1..path.len()]}") }
+    let name = if path.ends_with("\u{2026}") { path[0..path.len() - 3].clone() } else { path.clone() }
+    let end = std.text.prev_grapheme(name, name.len())
+    if end <= from + 4 { .None } else { .Some("${name[0..end]}\u{2026}") }
 }
 
 fn draw_main(a: App, mut v: ui.View<Msg>, hue: Hues, at: Layout) {
-    if at.tabs > 0.0 { draw_tabs(a, mut v, hue, at.pane) }
+    if at.tabs > 0.0 { draw_top(a, mut v, hue, at) }
     if a.search.open { draw_search(a, mut v, hue, at.geo); return }
     if a.at >= a.files.len() {
-        if a.root == "" { draw_start(a, mut v, hue, at.geo); return }
-        v.row("header", ui.Box { h: .Fixed(HEADER_H), align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: v.style(ui.Style { bg: .Some(rgb(hue.side)) }) }) { mut v => draw_list_button(a, mut v, hue) }
-        draw_empty(a, mut v, hue)
+        if a.root == "" { draw_start(a, mut v, hue, at.geo) } else { draw_empty(a, mut v, hue) }
         return
     }
     let s = a.files[a.at]
-    if at.header > 0.0 { draw_header(a, s, mut v, hue, at) }
+    if at.header > 0.0 {
+        let look = v.style(ui.Style { bg: .Some(rgb(hue.page)), clip_children: true })
+        v.row("header", ui.Box { h: .Fixed(at.header), align: .Center, style: look }) { mut v =>
+            v.spacer("push", .Fill, .Fixed(1.0))
+            draw_controls(a, s, mut v, hue, at)
+        }
+    }
     if s.find.open { draw_find(s, mut v, hue, at.geo) }
     if at.sides > 0.0 { draw_sides(s, mut v, hue, at) }
     match s.data.view {
@@ -157,10 +202,34 @@ fn draw_main(a: App, mut v: ui.View<Msg>, hue: Hues, at: Layout) {
     if !(s.bar is .None) { draw_bar(s, a.unsaved(), mut v, hue) } else if s.has_strip() { draw_strip(s, mut v, hue, at.geo) }
 }
 
-/// Hides and shows the list beside the text. Only a folder has one.
-fn draw_list_button(a: App, mut v: ui.View<Msg>, hue: Hues) {
-    if a.root != "" { icon_button(mut v, hue, "list", if a.list { "Hide the file list" } else { "Show the file list" }, "sidebar.left", .Quiet, .ToggleList) }
-    if a.back.len() > 0 { icon_button(mut v, hue, "return", "Back to ${std.path.file_name(a.back[a.back.len() - 1]) ?? ""}", "chevron.left", .Quiet, .Back(layout(a, a.w, a.h, a.cw).geo)) }
+/// The row under the title: a way back, the tabs, and what belongs to the file on screen.
+fn draw_top(a: App, mut v: ui.View<Msg>, hue: Hues, at: Layout) {
+    let look = v.style(ui.Style { bg: .Some(rgb(if a.tabs_h() > 0.0 { hue.bar } else { hue.side })), clip_children: true })
+    v.row("top", ui.Box { h: .Fixed(at.tabs), align: .Center, style: look }) { mut v =>
+        if a.lead_w() > 0.0 {
+            v.row("lead", ui.Box { w: .Fixed(a.lead_w()), align: .Center, gap: 4.0, pad: ui.Insets { left: SIDE_PAD, specified: true } }) { mut v =>
+                // In the same place as the one in the file list.
+                if a.root != "" && !a.list { icon_button(mut v, hue, "list", "Show the file list  \u{2318}B", "sidebar.left", .Quiet, .ToggleList) }
+                if a.back.len() > 0 { icon_button(mut v, hue, "return", "Back to ${std.path.file_name(a.back[a.back.len() - 1]) ?? ""}  \u{2318}[", "chevron.left", .Quiet, .Back(at.geo)) }
+            }
+        }
+        if a.tabs_h() > 0.0 { draw_tabs(a, mut v, hue, a.tabs_room(at)) }
+        v.spacer("push", .Fill, .Fixed(1.0))
+        if at.joined && !a.search.open && a.at < a.files.len() { draw_controls(a, a.files[a.at], mut v, hue, at) }
+    }
+}
+
+/// Room for the buttons in front of the tabs.
+fn App.lead_w(a: App) -> f32 {
+    let n = (if a.root != "" && !a.list { 1.0f32 } else { 0.0 }) + if a.back.len() > 0 { 1.0 } else { 0.0 }
+    if n == 0.0 { 0.0 } else { SIDE_PAD + n * (BUTTON_H + 4.0) }
+}
+
+/// Room for the tabs themselves.
+fn App.tabs_room(a: App, at: Layout) -> f32 {
+    let w = at.pane - a.lead_w()
+    if at.joined && !a.search.open && a.at < a.files.len() { let (_, used) = a.fit_controls(a.in_order(), at); w -= used }
+    std.num.max(w, TAB_MIN_W)
 }
 
 /// A file's name, and the folder it's in.
@@ -182,75 +251,131 @@ fn draw_line_of(mut v: ui.View<Msg>, key: str, text: str, size: f32, color: u32,
     }
 }
 
-/// The file's name, how much changed, and the way into the diff.
-fn draw_header(a: App, s: Editor, mut v: ui.View<Msg>, hue: Hues, at: Layout) {
-    let geo = at.geo
-    // What's left beside the switch in the corner. Without much room, the least important goes first.
-    let room = at.pane - s.views().len().to_f32() * 64.0
-    let look = v.style(ui.Style { bg: .Some(rgb(hue.side)), pad: ui.Insets.xy(8.0, 0.0), clip_children: true })
-    v.row("header", ui.Box { h: .Fixed(HEADER_H), align: .Center, gap: 8.0, style: look }) { mut v =>
-        draw_list_button(a, mut v, hue)
-        // The tab already has the name.
-        if a.tabs_h() > 0.0 { draw_line_of(mut v, "path", a.short(s.path), 12.0, hue.soft) } else { draw_path(mut v, hue, a.short(s.path), hue.text, hue.quiet) }
-        if s.data.view == .Table || s.data.view == .Record {
-            // Parquet has no text to show changes in.
-            if s.data.view == .Table && s.data.source is .Parquet(_) { draw_steps(a, s, mut v, hue, geo, room - 200.0) }
-            draw_data_header(s, mut v, hue, geo)
-            return
-        }
-        if s.conflicts.len() > 0 {
-            draw_steps(a, s, mut v, hue, geo, room)
-            let tight = room < TIGHT_W
-            button(mut v, hue, "current", if tight { "Current" } else { "Keep current" }, .Plain, .Resolve { keep: .Current, geo })
-            button(mut v, hue, "incoming", if tight { "Incoming" } else { "Keep incoming" }, .Plain, .Resolve { keep: .Incoming, geo })
-            button(mut v, hue, "both", if tight { "Both" } else { "Keep both" }, .Plain, .Resolve { keep: .Both, geo })
-            return
-        }
-        if s.hunks.len() > 0 && room >= ROOMY_W {
-            let (more, less) = (0u64, 0u64)
-            for h in s.hunks { more += h.new_n; less += h.old_n }
-            let plus = v.style(ui.Style { color: .Some(rgb(hue.added)) })
-            let minus = v.style(ui.Style { color: .Some(rgb(hue.removed)) })
-            v.text("more", "+$more", plus)
-            v.text("less", "\u{2212}$less", minus)
-        }
-        if s.data.view == .Text {
-            draw_steps(a, s, mut v, hue, geo, room)
-            // There's one beside the line numbers as well.
-            if room >= ROOMY_W && s.stop_here() is .Some(hunk) { button(mut v, hue, "revert", "Revert change", .Plain, .Revert { hunk, geo }) }
-        }
-        if s.diffing || s.hunks.len() > 0 {
-            let label = if s.diffing { "Hide changes" } else { "Show changes" }
-            if room >= TIGHT_W { button(mut v, hue, "diff", label, .Plain, .ToggleDiff(geo)) }
-            else { icon_button(mut v, hue, "diff", label, "plus.forwardslash.minus", if s.diffing { .On } else { .Plain }, .ToggleDiff(geo)) }
-        }
-        draw_toggles(s, mut v, hue, geo)
-    }
+// What belongs to the file on screen. It says less when there's less room, in four steps: everything,
+// the least important left out, short words, and only pictures.
+
+/// Whether a file can have any. The row for them stays while there are no changes, or the text would
+/// jump down with the first letter that's typed.
+fn App.has_controls(a: App, s: Editor) -> bool {
+    !(s.base is .None) || s.conflicts.len() > 0 || s.data.has_views() || (s.data.hidden && s.data.problems.len() > 0) || a.marks.contains_str(s.path)
 }
 
-/// Where you are in the changes, in this file and the others, and the way through them.
-fn draw_steps(a: App, s: Editor, mut v: ui.View<Msg>, hue: Hues, geo: Geo, room: f32) {
+/// Where you are in the changes, in this file and in the others.
+fn App.steps_say(a: App, s: Editor, order: [u64], step: u64) -> str {
     let n = s.stops()
-    let order = a.in_order()
-    let at = a.place_in(order)
-    if n == 0 && at is .None { return }
     let clash = s.conflicts.len() > 0
-    let tight = room < TIGHT_W
+    let tight = step >= 2
     let of = if tight { "/" } else { " of " }
     let parts: Vec<str> = []
     if n > 0 {
         let word = if clash { "Conflict" } else { "Change" }
         parts.push(if s.stop_here() is .Some(i) { "${if tight { "" } else { "$word " }}${grouped(i + 1)}$of${grouped(n)}" } else { "${grouped(n)} ${std.text.lower(word)}${if n == 1 { "" } else { "s" }}" })
     }
-    if at is .Some(i) && !(tight && clash) {
+    if a.place_in(order) is .Some(i) && !(tight && clash) {
         let letter = a.changes[order[i]].letter
         if letter == "A" || letter == "U" { parts.push("New file") } else if letter == "D" { parts.push("Deleted file") }
-        if order.len() > 1 { parts.push("File ${grouped(i + 1)}$of${grouped(order.len())}") }
+        if order.len > 1 { parts.push("File ${grouped(i + 1)}$of${grouped(order.len)}") }
     }
-    if room >= 260.0 { v.text("steps", std.text.join(parts, " \u{00B7} "), v.style(ui.Style { color: .Some(rgb(if clash { hue.warn } else { hue.soft })) })) }
-    if n == 0 && order.len() < 2 { return }
-    icon_button(mut v, hue, "back", "Previous change", "chevron.up", .Plain, .NextChange { back: true, geo })
-    icon_button(mut v, hue, "next", "Next change", "chevron.down", .Plain, .NextChange { back: false, geo })
+    std.text.join(parts, " \u{00B7} ")
+}
+
+/// Whether there's anywhere to go with the arrows.
+fn App.has_steps(a: App, s: Editor, order: [u64]) -> bool { s.stops() > 0 || (order.len > 1 && !(a.place_in(order) is .None)) }
+
+/// Parquet has no text to show changes in.
+fn Editor.in_git(s: Editor) -> bool { !(s.data.source is .Parquet(_)) && (s.data.view == .Text || s.data.view == .Table) }
+
+/// Where you are in a table or its records.
+fn Data.say(d: Data, step: u64) -> str {
+    if d.view != .Table && d.view != .Record { return "" }
+    if d.typed != "" { return if step < 2 { "Go to row ${d.typed}, then press Enter" } else { "Row ${d.typed}" } }
+    if d.view == .Record { return if d.count < 2 { "" } else if step < 2 { "Record ${grouped(d.row + 1)} of ${grouped(d.count)}" } else { "${grouped(d.row + 1)}/${grouped(d.count)}" } }
+    let rows = "${grouped(d.count)} ${if d.count == 1 { "row" } else { "rows" }}"
+    if step == 0 { "$rows, ${grouped(d.names.len())} ${if d.names.len() == 1 { "column" } else { "columns" }}" } else if step < 3 { move rows } else { "" }
+}
+
+priv fn words_w(text: str) -> f32 { if text == "" { 0.0 } else { name_w(text) * 1.05 + 10.0 } }
+priv fn button_w(text: str) -> f32 { name_w(text) + 32.0 }
+
+/// About how wide all of it is at a step.
+fn App.controls_w(a: App, s: Editor, order: [u64], step: u64) -> f32 {
+    let w: f32 = 8.0
+    let d = s.data
+    let arrows = BUTTON_H * 2.0 + 16.0
+    if s.in_git() && s.stops() == 0 && step < 2 && s.is_plain(a, order) { w += words_w(NO_CHANGES) }
+    if s.in_git() && a.has_steps(s, order) { w += arrows + if step < 3 { words_w(a.steps_say(s, order, step)) } else { 0.0 } }
+    w += words_w(d.say(step))
+    if d.view == .Record { if d.odd { w += words_w(NOT_JSON) }; if d.count > 1 { w += arrows } }
+    if s.conflicts.len() > 0 { for (name, _) in KEEPS { w += button_w(if step < 2 { "Keep $name" } else { name.clone() }) } }
+    else if d.view == .Text {
+        if step == 0 && s.hunks.len() > 0 { w += 84.0 + button_w("Revert change") }
+        if s.diffing || s.hunks.len() > 0 { w += if step < 2 { button_w("Show changes") } else { BUTTON_H + 8.0 } }
+    }
+    if d.hidden && d.problems.len() > 0 { w += button_w("100 problems") }
+    let views = s.views().len()
+    if views > 0 { w += views.to_f32() * 60.0 + 12.0 }
+    w
+}
+
+const NO_CHANGES: str = "No changes since the last commit"
+const NOT_JSON: str = "Not valid JSON"
+const KEEPS: [(str, Keep); 3] = [("current", .Current), ("incoming", .Incoming), ("both", .Both)]
+
+/// Says that nothing changed only where the row would be empty otherwise.
+fn Editor.is_plain(s: Editor, a: App, order: [u64]) -> bool { a.tabs_h() == 0.0 && !(s.base is .None) && !a.has_steps(s, order) && s.data.view == .Text }
+
+/// The first step that fits beside the tabs, and how wide that is.
+fn App.fit_controls(a: App, order: [u64], at: Layout) -> (u64, f32) {
+    let s = a.files[a.at]
+    let room = at.pane
+    if at.joined {
+        let all: f32 = 0.0
+        if a.tabs_h() > 0.0 { for w in a.tab_widths() { all += w } }
+        room -= a.lead_w() + std.num.min(all, TABS_LEAST)
+    }
+    for step in 0..3 { let w = a.controls_w(s, order, step); if w <= room { return (step, w) } }
+    (3, a.controls_w(s, order, 3))
+}
+
+fn draw_controls(a: App, s: Editor, mut v: ui.View<Msg>, hue: Hues, at: Layout) {
+    let order = a.in_order()
+    let (step, _) = a.fit_controls(order, at)
+    let geo = at.geo
+    let d = s.data
+    let soft = v.style(ui.Style { color: .Some(rgb(hue.soft)) })
+    v.row("controls", ui.Box { w: .Hug, align: .Center, gap: 8.0, pad: ui.Insets { right: 8.0, specified: true } }) { mut v =>
+        if s.in_git() && step < 2 && s.is_plain(a, order) { v.text("same", NO_CHANGES, v.style(ui.Style { color: .Some(rgb(hue.quiet)) })) }
+        if step == 0 && d.view == .Text && s.hunks.len() > 0 && s.conflicts.is_empty() {
+            let (more, less) = (0u64, 0u64)
+            for h in s.hunks { more += h.new_n; less += h.old_n }
+            v.text("more", "+${grouped(more)}", v.style(ui.Style { color: .Some(rgb(hue.added)) }))
+            v.text("less", "\u{2212}${grouped(less)}", v.style(ui.Style { color: .Some(rgb(hue.removed)) }))
+        }
+        if s.in_git() && a.has_steps(s, order) {
+            if step < 3 { v.text("steps", a.steps_say(s, order, step), if s.conflicts.len() > 0 { v.style(ui.Style { color: .Some(rgb(hue.warn)) }) } else { soft }) }
+            icon_button(mut v, hue, "back", "Previous change  \u{21E7}F7", "chevron.up", .Plain, .NextChange { back: true, geo })
+            icon_button(mut v, hue, "next", "Next change  F7", "chevron.down", .Plain, .NextChange { back: false, geo })
+        }
+        if d.view == .Record && d.odd { v.text("odd", NOT_JSON, v.style(ui.Style { color: .Some(rgb(hue.warn)) })) }
+        let say = d.say(step)
+        if say != "" { v.text("size", say, soft) }
+        if d.view == .Record && d.count > 1 {
+            icon_button(mut v, hue, "up", "Previous record  \u{2190}", "chevron.up", .Plain, .Step { back: true, geo })
+            icon_button(mut v, hue, "down", "Next record  \u{2192}", "chevron.down", .Plain, .Step { back: false, geo })
+        }
+        if s.conflicts.len() > 0 {
+            for (name, keep) in KEEPS { button(mut v, hue, name, if step < 2 { "Keep $name" } else { "${std.text.upper(name[0..1])}${name[1..name.len()]}" }, .Plain, .Resolve { keep, geo }) }
+        } else if d.view == .Text {
+            // There's one beside the line numbers as well.
+            if step == 0 && s.stop_here() is .Some(hunk) { button(mut v, hue, "revert", "Revert change", .Plain, .Revert { hunk, geo }) }
+            if s.diffing || s.hunks.len() > 0 {
+                let label = if s.diffing { "Hide changes" } else { "Show changes" }
+                if step < 2 { button(mut v, hue, "diff", label, .Plain, .ToggleDiff(geo)) }
+                else { icon_button(mut v, hue, "diff", "$label  \u{2318}D", "plus.forwardslash.minus", if s.diffing { .On } else { .Plain }, .ToggleDiff(geo)) }
+            }
+        }
+        draw_toggles(s, mut v, hue, geo)
+    }
 }
 
 /// Says which of the two versions is which.
@@ -296,30 +421,11 @@ fn grouped(n: u64) -> str {
     out
 }
 
-/// Where you are in a table or its records, and the way between them.
-fn draw_data_header(s: Editor, mut v: ui.View<Msg>, hue: Hues, geo: Geo) {
-    let d = s.data
-    let words = v.style(ui.Style { color: .Some(rgb(hue.soft)) })
-    if d.typed != "" {
-        v.text("typed", "Go to row ${d.typed}, then press Enter", words)
-    } else if d.view == .Table {
-        v.text("size", "${grouped(d.count)} ${if d.count == 1 { "row" } else { "rows" }}, ${grouped(d.names.len())} ${if d.names.len() == 1 { "column" } else { "columns" }}", words)
-    } else {
-        if d.odd { v.text("odd", "Not valid JSON", v.style(ui.Style { color: .Some(rgb(hue.warn)) })) }
-        if d.count > 1 {
-            v.text("size", "Record ${grouped(d.row + 1)} of ${grouped(d.count)}", words)
-            icon_button(mut v, hue, "back", "Previous", "chevron.up", .Plain, .Step { back: true, geo })
-            icon_button(mut v, hue, "next", "Next", "chevron.down", .Plain, .Step { back: false, geo })
-        }
-    }
-    draw_toggles(s, mut v, hue, geo)
-}
-
 fn draw_editor(s: Editor, mut v: ui.View<Msg>, hue: Hues, at: Layout) {
     let geo = at.geo
     let first = first_row(s, geo)
     let end = std.num.min(first + rows(geo), s.buf.lines() + extra_rows(s.gaps(geo)))
-    let shift = (s.top - first.to_f64() * LINE_H.to_f64()).to_f32()
+    let shift = (s.top - first.to_f64() * geo.line().to_f64()).to_f32()
     let clip = v.style(ui.Style { clip_children: true })
     v.row("editor", ui.Box { h: .Fixed(geo.h) }) { mut v =>
         if at.old_w > 0.0 && s.base is .Some(old) {
@@ -327,7 +433,7 @@ fn draw_editor(s: Editor, mut v: ui.View<Msg>, hue: Hues, at: Layout) {
             v.col("old_gutter", ui.Box { w: .Fixed(gutter), h: .Fill }) { mut v =>
                 for row in first..end {
                     let .Some(line) = old_line(s.hunks, place_of(s.gaps(geo), row)) else { continue }
-                    if line < old.lines() { draw_number(mut v, hue, "${line + 1}", (row - first).to_f32() * LINE_H - shift, gutter, hue.number) }
+                    if line < old.lines() { draw_number(mut v, hue, geo, "${line + 1}", (row - first).to_f32() * geo.line() - shift, gutter, hue.number) }
                 }
             }
             v.col("old_clip", ui.Box { w: .Fixed(at.old_w - gutter), h: .Fill, style: clip }) { mut v =>
@@ -340,10 +446,11 @@ fn draw_editor(s: Editor, mut v: ui.View<Msg>, hue: Hues, at: Layout) {
                 draw_code(s, mut v, hue, geo, first, end, shift)
             }
         }
+        draw_scroll(s, mut v, hue, geo)
     }
     v.on_input { move ev =>
         let y = std.num.max(ev.y.to_f64() + s.top, 0.0)
-        let row = std.num.min((y / LINE_H.to_f64()).to_u64(), s.buf.lines() + extra_rows(s.gaps(geo)) - 1)
+        let row = std.num.min((y / geo.line().to_f64()).to_u64(), s.buf.lines() + extra_rows(s.gaps(geo)) - 1)
         let in_gutter = ev.x >= at.old_w && ev.x < at.old_w + REVERT_W + 4.0
         match ev.kind {
             .Down { button: .Left, .. } if in_gutter && !(s.revert_at(row, geo) is .None) => .Send(.Revert { hunk: s.revert_at(row, geo) ?? 0, geo })
@@ -353,9 +460,15 @@ fn draw_editor(s: Editor, mut v: ui.View<Msg>, hue: Hues, at: Layout) {
                 .Send(.Press { at: near, on, extend: ev.mods.shift, clicks, old })
             }
             .Move if s.dragging => { let (near, _) = spot(s, at, ev.x, row, s.on_old); .Send(.Drag { at: near, geo, row }) }
+            .Move => {
+                // Not over the line numbers on either side.
+                let text = ev.x >= at.old_w + at.gutter || (at.old_w > 0.0 && ev.x < at.old_w && s.base is .Some(b) && ev.x >= number_w(b.lines(), geo.cw))
+                if text != s.over { .Send(.OverText(text)) } else { .Pass }
+            }
+            .Leave if s.over => .Send(.OverText(false))
             .Up { .. } | .Cancel => .Send(.Release)
             .Wheel { dx, dy, precise } => {
-                let k: f32 = if precise { 1.0 } else { LINE_H * 3.0 }
+                let k: f32 = if precise { 1.0 } else { geo.line() * 3.0 }
                 .Send(.Wheel { dx: dx * k, dy: dy * k, geo })
             }
             // The window's own shortcuts.
@@ -392,9 +505,9 @@ fn draw_hits(s: Editor, line: u64, mut v: ui.View<Msg>, hue: Hues, y: f32, left:
         let x1 = b.col_of(line, std.num.min(end, stop)).to_f32() * geo.cw - left
         let here = from == s.sel.start() && end == s.sel.end()
         // An outline, because gray comments can't be read on a brighter fill.
-        if here { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x0 - 2.0, y, x1 - x0 + 4.0, LINE_H), fill: rgb(hue.hit_edge) }) }
+        if here { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x0 - 2.0, y, x1 - x0 + 4.0, geo.line()), fill: rgb(hue.hit_edge) }) }
         let inset: f32 = if here { 2.0 } else { 0.0 }
-        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x0, y + inset, x1 - x0, LINE_H - inset * 2.0), fill: rgb(hue.hit) })
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x0, y + inset, x1 - x0, geo.line() - inset * 2.0), fill: rgb(hue.hit) })
         i += 1
     }
 }
@@ -406,7 +519,7 @@ fn draw_selection(b: Buffer, sel: ui.doc.Selection, line: u64, mut v: ui.View<Ms
     let x0 = b.col_of(line, std.num.max(lo, start)).to_f32() * geo.cw
     // A selected line break shows as half a column.
     let x1 = b.col_of(line, std.num.min(hi, stop)).to_f32() * geo.cw + if hi > stop { geo.cw / 2.0 } else { 0.0 }
-    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x0 - left, y, x1 - x0, LINE_H), fill: rgb(hue.select) })
+    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x0 - left, y, x1 - x0, geo.line()), fill: rgb(hue.select) })
 }
 
 fn draw_bar(s: Editor, unsaved: u64, mut v: ui.View<Msg>, hue: Hues) {
@@ -445,37 +558,38 @@ fn draw_bar(s: Editor, unsaved: u64, mut v: ui.View<Msg>, hue: Hues) {
     v.key(.Escape, ui.Mods {}, .Dismiss)
 }
 
-fn draw_number(mut v: ui.View<Msg>, hue: Hues, text: str, y: f32, gutter: f32, color: u32) {
+fn draw_number(mut v: ui.View<Msg>, hue: Hues, geo: Geo, text: str, y: f32, gutter: f32, color: u32) {
     let _ = v.paint_text(text, ui.PaintText {
-        at: ui.Rect.new(0.0, y, gutter - PAD, LINE_H)
+        at: ui.Rect.new(0.0, y, gutter - PAD, geo.line())
         color: rgb(color)
-        font: ui.Font.aligned(FONT_PT, ui.FACE_MONO, .Right)
+        font: ui.Font.aligned(geo.pt, ui.FACE_MONO, .Right)
     })
 }
 
 /// Line numbers, with a mark beside each line that's new, changed, or next to removed ones.
 fn draw_gutter(s: Editor, mut v: ui.View<Msg>, hue: Hues, at: Layout, first: u64, end: u64, shift: f32) {
+    let geo = at.geo
     let caret_line = s.buf.line_of(s.sel.caret)
     let x = at.gutter - 6.0
     for row in first..end {
-        let y = (row - first).to_f32() * LINE_H - shift
+        let y = (row - first).to_f32() * geo.line() - shift
         if s.revert_at(row, at.geo) is .Some(_) {
-            let _ = v.paint_text("\u{21BA}", ui.PaintText { at: ui.Rect.new(6.0, y, REVERT_W, LINE_H), color: rgb(hue.name), font: ui.Font.sized(15.0, ui.FACE_REGULAR) })
+            let _ = v.paint_text("\u{21BA}", ui.PaintText { at: ui.Rect.new(6.0, y, REVERT_W, geo.line()), color: rgb(hue.name), font: ui.Font.sized(15.0, ui.FACE_REGULAR) })
         }
         match place_of(s.gaps(at.geo), row) {
             .Extra { hunk, k } => {
-                if !at.geo.wide { draw_number(mut v, hue, "${s.hunks[hunk].old + k + 1}", y, at.gutter, hue.removed) }
+                if !at.geo.wide { draw_number(mut v, hue, geo, "${s.hunks[hunk].old + k + 1}", y, at.gutter, hue.removed) }
             }
             .Line(line) => {
-                draw_number(mut v, hue, "${line + 1}", y, at.gutter, if !(s.data.problem_at(line, false) is .None) { hue.bad } else if line == caret_line { hue.text } else { hue.number })
+                draw_number(mut v, hue, geo, "${line + 1}", y, at.gutter, if !(s.data.problem_at(line, false) is .None) { hue.bad } else if line == caret_line { hue.text } else { hue.number })
                 if hunk_at(s.hunks, line) is .Some(h) {
-                    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y, 3.0, LINE_H), fill: rgb(if s.hunks[h].old_n == 0 { hue.added } else { hue.changed }) })
+                    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y, 3.0, geo.line()), fill: rgb(if s.hunks[h].old_n == 0 { hue.added } else { hue.changed }) })
                 }
                 // Lines were removed here and nothing took their place.
                 if s.diffing { continue }
                 let end_of_file = line + 1 == s.buf.lines() && removed_above(s.hunks, line + 1)
                 if removed_above(s.hunks, line) || end_of_file {
-                    let top = if end_of_file { y + LINE_H - 4.0 } else { y - 2.0 }
+                    let top = if end_of_file { y + geo.line() - 4.0 } else { y - 2.0 }
                     let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x - 2.0, top, 8.0, 4.0), fill: rgb(hue.removed) })
                 }
             }
@@ -490,7 +604,7 @@ fn draw_line(b: Buffer, line: u64, mut lexer: syntax.Lexer, mut v: ui.View<Msg>,
     let col: u64 = 0
     for span in spans {
         if start + span.start >= edge { break }
-        col = draw_span(b.text(), mut v, hue, start + span.start, std.num.min(start + span.end, edge), col, y, left, geo.cw, ink(hue, span.tone))
+        col = draw_span(b.text(), mut v, hue, start + span.start, std.num.min(start + span.end, edge), col, y, left, geo, ink(hue, span.tone))
     }
 }
 
@@ -534,7 +648,7 @@ fn tones_from(tones: [syntax.Span], at: u64) -> u64 {
 /// Tints a changed line, and tints the part of it that differs more strongly.
 fn draw_tint(s: Editor, old: Buffer, hunk: Hunk, k: u64, is_old: bool, mut v: ui.View<Msg>, hue: Hues, y: f32, left: f32, geo: Geo) {
     let (soft, strong) = if is_old { (hue.cut_soft, hue.cut_strong) } else { (hue.add_soft, hue.add_strong) }
-    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, y, geo.w, LINE_H), fill: rgb(soft) })
+    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, y, geo.w, geo.line()), fill: rgb(soft) })
     if k >= hunk.old_n || k >= hunk.new_n { return }
     let (a, b) = (hunk.old + k, hunk.new + k)
     if old.line_end(a) - old.starts[a] > LEX_MARGIN || s.buf.line_end(b) - s.buf.starts[b] > LEX_MARGIN { return }
@@ -542,7 +656,7 @@ fn draw_tint(s: Editor, old: Buffer, hunk: Hunk, k: u64, is_old: bool, mut v: ui
     let .Some((from, old_end, new_end)) = part else { return }
     let (x0, x1) = if is_old { (old.col_of(a, old.starts[a] + from), old.col_of(a, old.starts[a] + old_end)) }
         else { (s.buf.col_of(b, s.buf.starts[b] + from), s.buf.col_of(b, s.buf.starts[b] + new_end)) }
-    if x1 > x0 { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x0.to_f32() * geo.cw - left, y, (x1 - x0).to_f32() * geo.cw, LINE_H), fill: rgb(strong) }) }
+    if x1 > x0 { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x0.to_f32() * geo.cw - left, y, (x1 - x0).to_f32() * geo.cw, geo.line()), fill: rgb(strong) }) }
 }
 
 /// The version from `HEAD`, lined up with the text beside it.
@@ -551,7 +665,7 @@ fn draw_old(s: Editor, old: Buffer, mut v: ui.View<Msg>, hue: Hues, geo: Geo, fi
     let next: Option<u64> = .None
     let lexer = old.lexer_at(0)
     for row in first..end {
-        let y = (row - first).to_f32() * LINE_H - shift
+        let y = (row - first).to_f32() * geo.line() - shift
         let place = place_of(s.gaps(geo), row)
         let line = old_line(s.hunks, place) ?? old.lines()
         if line >= old.lines() { draw_blank(mut v, hue, y, geo); continue }
@@ -568,7 +682,7 @@ fn draw_old(s: Editor, old: Buffer, mut v: ui.View<Msg>, hue: Hues, geo: Geo, fi
 
 /// A row with nothing on this side.
 fn draw_blank(mut v: ui.View<Msg>, hue: Hues, y: f32, geo: Geo) {
-    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, y, geo.w, LINE_H), fill: rgb(hue.blank) })
+    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, y, geo.w, geo.line()), fill: rgb(hue.blank) })
 }
 
 fn draw_code(s: Editor, mut v: ui.View<Msg>, hue: Hues, geo: Geo, first: u64, end: u64, shift: f32) {
@@ -580,7 +694,7 @@ fn draw_code(s: Editor, mut v: ui.View<Msg>, hue: Hues, geo: Geo, first: u64, en
     let lexer = b.lexer_at(first_line)
     let spans: Vec<syntax.Span> = []
     for row in first..end {
-        let y = (row - first).to_f32() * LINE_H - shift
+        let y = (row - first).to_f32() * geo.line() - shift
         let line = match place_of(gaps, row) {
             .Line(line) => line
             .Extra { hunk, k } => {
@@ -599,7 +713,7 @@ fn draw_code(s: Editor, mut v: ui.View<Msg>, hue: Hues, geo: Geo, first: u64, en
         last_line = line
         if part_of(s.conflicts, line) is .Some((i, part)) {
             let fill: u32 = match part { .Marker => if i == s.conflict() { hue.mark_here } else { hue.mark }, .Current => hue.add_soft, .Base => hue.base, .Incoming => hue.incoming }
-            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, y, geo.w, LINE_H), fill: rgb(fill) })
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, y, geo.w, geo.line()), fill: rgb(fill) })
         } else if s.diffing && s.base is .Some(old) && hunk_at(s.hunks, line) is .Some(i) {
             draw_tint(s, old, s.hunks[i], line - s.hunks[i].new, false, mut v, hue, y, left, geo)
         }
@@ -616,11 +730,11 @@ fn draw_code(s: Editor, mut v: ui.View<Msg>, hue: Hues, geo: Geo, first: u64, en
             let word = from
             while word < stop && word_kind(b.text().byte(word)) == 1 { word += 1 }
             let (x0, x1) = (b.col_of(line, from), b.col_of(line, word))
-            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x0.to_f32() * geo.cw - left, y + LINE_H - 3.0, std.num.max(x1, x0 + 1).to_f32() * geo.cw - x0.to_f32() * geo.cw, 2.0), fill: rgb(hue.problem) })
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x0.to_f32() * geo.cw - left, y + geo.line() - 3.0, std.num.max(x1, x0 + 1).to_f32() * geo.cw - x0.to_f32() * geo.cw, 2.0), fill: rgb(hue.problem) })
         }
         if !s.on_old && b.tones is .None && s.sel.caret >= start && s.sel.caret <= stop {
             let x = b.col_of(line, s.sel.caret).to_f32() * geo.cw - left
-            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y + 2.0, 2.0, LINE_H - 4.0), fill: rgb(hue.red) })
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y + 2.0, 2.0, geo.line() - 4.0), fill: rgb(hue.red) })
         }
         // While an accent or a Japanese word is being composed, the rest of the line makes room for it.
         let split = s.composing.len() > 0 && line == b.line_of(s.sel.caret)
@@ -629,11 +743,11 @@ fn draw_code(s: Editor, mut v: ui.View<Msg>, hue: Hues, geo: Geo, first: u64, en
         let col: u64 = 0
         for span in spans {
             if start + span.start >= seen { break }
-            col = draw_span(b.text(), mut v, hue, start + span.start, std.num.min(start + span.end, seen), col, y, left, geo.cw, ink(hue, span.tone))
+            col = draw_span(b.text(), mut v, hue, start + span.start, std.num.min(start + span.end, seen), col, y, left, geo, ink(hue, span.tone))
         }
         if split {
-            col = draw_span(s.composing, mut v, hue, 0, s.composing.len(), col, y, left, geo.cw, rgb(hue.warn))
-            let _ = draw_span(b.text(), mut v, hue, s.sel.caret, stop, col, y, left, geo.cw, ink(hue, .Plain))
+            col = draw_span(s.composing, mut v, hue, 0, s.composing.len(), col, y, left, geo, rgb(hue.warn))
+            let _ = draw_span(b.text(), mut v, hue, s.sel.caret, stop, col, y, left, geo, ink(hue, .Plain))
         }
     }
     let shown = b.text()[b.starts[first_line]..b.line_end(last_line)]
@@ -642,7 +756,8 @@ fn draw_code(s: Editor, mut v: ui.View<Msg>, hue: Hues, geo: Geo, first: u64, en
 
 /// Paints one color. Runs of ASCII go out whole, anything else is placed on its own column so a
 /// fallback font can't push the rest of the line out of place. Returns the next column.
-fn draw_span(text: str, mut v: ui.View<Msg>, hue: Hues, from: u64, end: u64, at_col: u64, y: f32, left: f32, cw: f32, color: ui.Color) -> u64 {
+fn draw_span(text: str, mut v: ui.View<Msg>, hue: Hues, from: u64, end: u64, at_col: u64, y: f32, left: f32, geo: Geo, color: ui.Color) -> u64 {
+    let cw = geo.cw
     let i = from
     let col = at_col
     while i < end {
@@ -657,9 +772,9 @@ fn draw_span(text: str, mut v: ui.View<Msg>, hue: Hues, from: u64, end: u64, at_
         }
         if col.to_f32() * cw < left { continue }
         let _ = v.paint_text(text[run..i], ui.PaintText {
-            at: ui.Rect.new(run_col.to_f32() * cw - left, y, (col - run_col).to_f32() * cw + cw, LINE_H)
+            at: ui.Rect.new(run_col.to_f32() * cw - left, y, (col - run_col).to_f32() * cw + cw, geo.line())
             color
-            font: mono()
+            font: mono(geo.pt)
         })
     }
     col

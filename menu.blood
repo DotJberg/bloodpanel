@@ -1,0 +1,104 @@
+/// What the Mac's menu bar has besides the standard menus. Every item presses its own shortcut, so a
+/// menu can't do anything different from the keyboard.
+// ponytail: only the Mac has one bar for every window, leave this out on Windows and Linux when they're supported
+namespace bloodpanel
+
+/// What's held down with a key, the way the window counts it.
+const CMD: u32 = 1
+const SHIFT: u32 = 2
+const OPT: u32 = 4
+const CTRL: u32 = 8
+/// The Mac's numbers for the keys at the top.
+const F7: u32 = 0xF70A
+const F8: u32 = 0xF70B
+
+/// The menu, its item, the key and what's held down with it. An item without a name is a line. `App` is
+/// the menu with the program's name, and these go above what's already in a menu.
+pub const MENU: [(str, str, u32, u32); 30] = [
+    ("App", "Settings\u{2026}", ',', CMD), ("App", "", 0, 0)
+    ("File", "Open\u{2026}", 'o', CMD), ("File", "", 0, 0)
+    ("File", "Save", 's', CMD), ("File", "Save All", 's', CMD | OPT), ("File", "", 0, 0)
+    ("File", "Close Tab", 'w', CMD), ("File", "Reopen Closed Tab", 't', CMD | SHIFT)
+    ("Find", "Find\u{2026}", 'f', CMD), ("Find", "Find Next", 'g', CMD), ("Find", "Find Previous", 'g', CMD | SHIFT)
+    ("Find", "Replace\u{2026}", 'f', CMD | OPT), ("Find", "", 0, 0)
+    ("Find", "Find in Folder\u{2026}", 'f', CMD | SHIFT), ("Find", "Replace in Folder\u{2026}", 'h', CMD | SHIFT)
+    ("View", "File List", 'b', CMD), ("View", "Changes in the File", 'd', CMD), ("View", "Text, or Table, Record or Page", 'v', CMD | SHIFT), ("View", "", 0, 0)
+    ("View", "Bigger Text", '+', CMD), ("View", "Smaller Text", '-', CMD), ("View", "Normal Text", '0', CMD), ("View", "", 0, 0)
+    ("Go", "Go to File\u{2026}", 'p', CMD), ("Go", "", 0, 0)
+    ("Go", "Next Change", F7, 0), ("Go", "Previous Change", F7, SHIFT), ("Go", "Changed Files", 'g', CTRL | SHIFT)
+    ("Go", "Next Problem", F8, 0)
+]
+
+const EV_KEY: u64 = 7
+/// Where the item's number starts in its tag. No address of the window reaches that far.
+const TAG_AT: u64 = 48
+
+/// The Mac's own calls, straight from Objective-C's library, because Blood 0.0.28 refuses its `objc`
+/// package outside Blood itself. An object is its address, and asking 0 for something gives 0.
+pub extern service Menus {
+    @c_symbol("bloodpanel_menu_pick")
+    priv fn pick_fn() -> std.ffi.CFn<fn(u64, u64, u64) -> ()>;
+    priv fn class(name: std.ffi.CStr) -> u64 = "objc_getClass";
+    priv fn sel(name: std.ffi.CStr) -> u64 = "sel_registerName";
+    priv fn add_method(class: u64, sel: u64, run: std.ffi.CFn<fn(u64, u64, u64) -> ()>, types: std.ffi.CStr) -> bool = "class_addMethod";
+    priv fn ask(of: u64, sel: u64) -> u64 = "objc_msgSend";
+    priv fn ask_with(of: u64, sel: u64, a: u64) -> u64 = "objc_msgSend";
+    priv fn ask_text(of: u64, sel: u64, text: std.ffi.CStr) -> u64 = "objc_msgSend";
+    priv fn ask_two(of: u64, sel: u64, a: u64, b: u64) -> u64 = "objc_msgSend";
+    priv fn ask_four(of: u64, sel: u64, a: u64, b: u64, c: u64, d: u64) -> u64 = "objc_msgSend";
+}
+
+/// An item was chosen. Its tag holds which one of `MENU` it is, above the window.
+@c_fn("bloodpanel_menu_pick")
+pub fn menu_picked(_this: u64, _sel: u64, item: u64) {
+    provide { Menus, Waker } {
+        let tag = Menus.ask(item, Menus.sel(c"tag"))
+        let i = tag >> TAG_AT
+        if i >= MENU.len { return }
+        let (_, _, key, mods) = MENU[i]
+        let _ = Waker.post_event(tag & ((1u64 << TAG_AT) - 1), EV_KEY, mods.to_u64(), key.to_i64(), 0)
+    }
+}
+
+/// What the Mac calls the keys that are held down.
+priv fn mac_mods(mods: u32) -> u64 {
+    (if mods & CMD > 0 { 1u64 << 20 } else { 0 }) | (if mods & SHIFT > 0 { 1u64 << 17 } else { 0 })
+        | (if mods & OPT > 0 { 1u64 << 19 } else { 0 }) | if mods & CTRL > 0 { 1u64 << 18 } else { 0 }
+}
+
+priv fn mac_text(text: str) -> u64 needs { Menus } {
+    provide { std.mem.Arena } { Menus.ask_text(Menus.class(c"NSString"), Menus.sel(c"stringWithUTF8String:"), std.ffi.CStr.from_str(text) ?? c"") }
+}
+
+/// Adds the menus to the bar that the window came with: the program's own menu, Edit, View and Window.
+/// The Mac looks for what an item does in the program itself when it isn't told where.
+pub fn add_menus(host: u64) needs { Menus } {
+    let program = Menus.class(c"NSApplication")
+    if !Menus.add_method(program, Menus.sel(c"bloodPanelPick:"), Menus.pick_fn(), c"v@:@") { return }
+    let bar = Menus.ask(Menus.ask(program, Menus.sel(c"sharedApplication")), Menus.sel(c"mainMenu"))
+    for (name, at) in [("App", 0u64), ("File", 1), ("Find", 3), ("View", 4), ("Go", 5)] {
+        if name == "File" || name == "Find" || name == "Go" {
+            let (item, menu) = (Menus.ask(Menus.class(c"NSMenuItem"), Menus.sel(c"new")), Menus.ask(Menus.class(c"NSMenu"), Menus.sel(c"new")))
+            let _ = Menus.ask_with(menu, Menus.sel(c"setTitle:"), mac_text(name))
+            let _ = Menus.ask_with(item, Menus.sel(c"setSubmenu:"), menu)
+            let _ = Menus.ask_two(bar, Menus.sel(c"insertItem:atIndex:"), item, at)
+        }
+        let menu = Menus.ask(Menus.ask_with(bar, Menus.sel(c"itemAtIndex:"), at), Menus.sel(c"submenu"))
+        let n: u64 = 0
+        for i in 0..MENU.len {
+            let (which, title, key, mods) = MENU[i]
+            if which != name { continue }
+            if title == "" {
+                let line = Menus.ask(Menus.class(c"NSMenuItem"), Menus.sel(c"separatorItem"))
+                let _ = Menus.ask_two(menu, Menus.sel(c"insertItem:atIndex:"), line, n)
+            } else {
+                let sign = ""
+                sign.push_char(std.text.Char.check(key) ?? ' ')
+                let item = Menus.ask_four(menu, Menus.sel(c"insertItemWithTitle:action:keyEquivalent:atIndex:"), mac_text(title), Menus.sel(c"bloodPanelPick:"), mac_text(sign), n)
+                let _ = Menus.ask_with(item, Menus.sel(c"setKeyEquivalentModifierMask:"), mac_mods(mods))
+                let _ = Menus.ask_with(item, Menus.sel(c"setTag:"), i << TAG_AT | host)
+            }
+            n += 1
+        }
+    }
+}

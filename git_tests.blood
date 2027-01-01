@@ -153,13 +153,13 @@ test "a deleted file shows its last version, and can't be saved back by accident
         run_git(dir, ["commit", "-qm", "first"])?
         std.sys.Fs.remove("$dir/gone")?
         let assert .Ok(a) = open_any(dir)
-        a.show("$dir/gone", true, GEO)
+        a.show("$dir/gone", true)
         assert a.files[0].buf.text() == "old text\n"
         a.files[0].save()
         assert !std.sys.Fs.exists("$dir/gone")?
         // Once it's back, it's an ordinary file again.
         std.sys.Fs.write_atomic("$dir/gone", "back\n")?
-        a.show("$dir/gone", true, GEO)
+        a.show("$dir/gone", true)
         assert a.files[0].buf.text() == "back\n"
         assert a.files[0].locked is .None
         assert a.files[0].hunks.len() == 1
@@ -185,12 +185,12 @@ test "folders list first, unfold in place, and keep unsaved files in sight" {
         a.on(.Fold("$dir/z"), mut cmds)
         a.items = list_folder(a.root, 0, a.unfolded)
         assert names(a) == "0z 1inner 1c 0A 0b "
-        a.show("$dir/b", false, GEO)
+        a.show("$dir/b", false)
         typed(mut a.files[0], "x")
         assert !(a.rows()[0] is .Unsaved(_)) && !(a.rows()[1] is .Unsaved(_))
-        a.show("$dir/A", false, GEO)
+        a.show("$dir/A", false)
         assert a.rows()[1] is .Unsaved(0)
-        a.show("$dir/b", false, GEO)
+        a.show("$dir/b", false)
         assert a.files.len() == 2
         assert a.files[a.at].buf.text() == "xb"
     }
@@ -245,7 +245,7 @@ test "old lines can be selected and copied, but not edited" {
     s.set_base(.Some("one\ntwo\nthree\n"))
     s.on(.ToggleDiff(GEO), mut ui.Cmds.new<Msg>())
     // The feed is 800 wide, so the removed line has a row of its own, below "one".
-    let y = TITLE_H + HEADER_H + LINE_H * 1.5
+    let y = TITLE_H + TABS_H + LINE_H * 1.5
     feed(mut s, [.Down { x: 70.0, y }, .Move { x: 799.0, y }, .Up { x: 799.0, y }, .Key { key: .Char { ch: 'c' }, mods: ui.Mods { cmd: true } }])
     assert s.on_old
     let assert .Some(.Copy(text)) = s.todo
@@ -265,7 +265,7 @@ test "the button beside a change reverts it, and undo brings it back" {
     let s = Editor.open("a.txt", "one\n2\nthree\n")
     s.set_base(.Some("one\ntwo\nthree\n"))
     s.on(.ToggleDiff(GEO), mut ui.Cmds.new<Msg>())
-    let (x, y) = (10.0f32, TITLE_H + HEADER_H + LINE_H * 1.5)
+    let (x, y) = (10.0f32, TITLE_H + TABS_H + LINE_H * 1.5)
     feed(mut s, [.Down { x, y }, .Up { x, y }])
     assert s.buf.text() == "one\ntwo\nthree\n"
     assert s.hunks.is_empty()

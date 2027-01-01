@@ -108,9 +108,9 @@ pub fn Editor.find_data(mut s: Editor) {
     else { return }
     s.index()
     if !s.conflicts.is_empty() { return }
-    if s.data.best() == .Text { s.start_at_problem(); return }
+    if s.data.best() == .Text { s.start_at_problem(LINE_H); return }
     s.data.view = s.data.best()
-    s.settle()
+    s.settle(LINE_H)
 }
 
 /// Looks for problems again once the typing has stopped for a moment.
@@ -311,6 +311,16 @@ fn one_line(text: str) -> str {
     out
 }
 
+/// Decimals of a number that a table shows. The record has all of them.
+const DECIMALS: u64 = 6
+
+/// Where a table stops showing a cell's text: after a few decimals, when there are many more.
+pub fn Cell.stop(c: Cell) -> u64 {
+    let n = c.text.len()
+    let dot = c.text.find(".") ?? n
+    if c.tone is .Number && dot + 1 + DECIMALS + 2 < n && !c.text.contains("e") && !c.text.contains("E") { dot + 1 + DECIMALS } else { n }
+}
+
 pub fn cell_of(text: str, json: bool) -> Cell {
     if !json { return Cell { text: one_line(text), tone: if is_number(text) { .Number } else { .Plain } } }
     let tone: syntax.Tone = if text.starts_with("\"") { .Plain }
@@ -331,7 +341,7 @@ pub fn Data.measure(mut d: Data) {
             for row in d.cells {
                 if i - d.from_col >= row.len() { continue }
                 let cell = row[i - d.from_col]
-                want = std.num.max(want, std.num.min(cell.text.len(), 400))
+                want = std.num.max(want, std.num.min(if cell.stop() < cell.text.len() { cell.stop() + 1 } else { cell.text.len() }, 400))
                 if cell.tone is .Number { numbers += 1 } else if cell.text != "" && cell.text != "null" { other += 1 }
             }
         }
@@ -357,12 +367,12 @@ pub fn Data.edges(d: Data, w: f32, cw: f32) -> Vec<f32> {
 }
 
 /// Height of the rows below the column names.
-pub fn table_h(geo: Geo) -> f32 { std.num.max(geo.h - HEAD_H, ROW_H) }
+pub fn table_h(geo: Geo) -> f32 { std.num.max(geo.h - geo.head(), geo.row()) }
 
 /// The rows on screen.
 pub fn Data.seen(d: Data, geo: Geo) -> (u64, u64) {
-    let first = std.num.min((d.top / ROW_H.to_f64()).to_u64(), d.count)
-    (first, std.num.min(first + (table_h(geo) / ROW_H).to_u64() + 2, d.count))
+    let first = std.num.min((d.top / geo.row().to_f64()).to_u64(), d.count)
+    (first, std.num.min(first + (table_h(geo) / geo.row()).to_u64() + 2, d.count))
 }
 
 /// The columns on screen.
@@ -378,7 +388,7 @@ pub fn Data.seen_cols(d: Data, edges: [f32], geo: Geo) -> (u64, u64) {
 
 pub fn Data.clamp(mut d: Data, geo: Geo) {
     let edges = d.edges(geo.w, geo.cw)
-    let tall = (d.count + 1).to_f64() * ROW_H.to_f64() - table_h(geo).to_f64()
+    let tall = (d.count + 1).to_f64() * geo.row().to_f64() - table_h(geo).to_f64()
     d.top = std.num.clamp(d.top, 0.0, std.num.max(tall, 0.0))
     d.left = std.num.clamp(d.left, 0.0, std.num.max((edges[edges.len() - 1] - geo.w).to_f64(), 0.0))
 }
@@ -387,8 +397,8 @@ pub fn Data.clamp(mut d: Data, geo: Geo) {
 fn Data.pick(mut d: Data, row: u64, col: u64, geo: Geo) {
     d.row = std.num.min(row, d.count.saturating_sub(1))
     d.col = std.num.min(col, d.names.len().saturating_sub(1))
-    let y = d.row.to_f64() * ROW_H.to_f64()
-    d.top = std.num.clamp(d.top, std.num.min(y + ROW_H.to_f64() - table_h(geo).to_f64(), y), y)
+    let y = d.row.to_f64() * geo.row().to_f64()
+    d.top = std.num.clamp(d.top, std.num.min(y + geo.row().to_f64() - table_h(geo).to_f64(), y), y)
     let edges = d.edges(geo.w, geo.cw)
     if d.col + 1 < edges.len() {
         let (x0, x1) = (edges[d.col].to_f64(), edges[d.col + 1].to_f64())
@@ -429,7 +439,7 @@ pub fn Editor.show_as(mut s: Editor, to: View, geo: Geo) {
     }
     s.data.view = to
     s.index()
-    s.settle()
+    s.settle(geo.line())
     if s.data.view == .Text { return }
     s.data.waiting = false
     if was == .Text && !(s.data.source is .Parquet(_)) && s.data.count > 0 {
@@ -451,7 +461,7 @@ pub fn Data.row_at(d: Data, at: u64) -> u64 {
 /// Goes to a row, with a little room above when it wasn't in view.
 fn Editor.go(mut s: Editor, row: u64, geo: Geo) {
     let (first, end) = s.data.seen(geo)
-    if row < first || row + 2 >= end { s.data.top = row.saturating_sub(4).to_f64() * ROW_H.to_f64() }
+    if row < first || row + 2 >= end { s.data.top = row.saturating_sub(4).to_f64() * geo.row().to_f64() }
     let col = s.data.col
     s.data.pick(row, col, geo)
 }
@@ -473,7 +483,7 @@ fn Editor.say_read_only(mut s: Editor) {
 fn Editor.data_key(mut s: Editor, key: ui.KeyIn, mods: ui.Mods, geo: Geo) {
     let (row, col, last) = (s.data.row, s.data.col, s.data.count.saturating_sub(1))
     let table = s.data.view == .Table
-    let page = std.num.max((table_h(geo) / ROW_H).to_u64(), 2) - 1
+    let page = std.num.max((table_h(geo) / geo.row()).to_u64(), 2) - 1
     match key {
         .Char { ch } if mods.cmd => match ch {
             's' | 'S' => s.todo = .Some(.Save)
@@ -518,11 +528,11 @@ fn Editor.data_key(mut s: Editor, key: ui.KeyIn, mods: ui.Mods, geo: Geo) {
         .Left if s.data.view == .Record => s.go(if mods.cmd { 0 } else { row.saturating_sub(1) }, geo)
         .Right if s.data.view == .Record => s.go(if mods.cmd { last } else { row + 1 }, geo)
         _ => if s.data.page.len() > 0 {
-            let far = if s.data.view == .Page { s.data.paper.tall } else { s.data.page[0].buf.lines().to_f64() * LINE_H.to_f64() }
-            let screen = std.num.max(geo.h - LINE_H * 2.0, LINE_H).to_f64()
+            let far = if s.data.view == .Page { s.data.paper.tall } else { s.data.page[0].buf.lines().to_f64() * geo.line().to_f64() }
+            let screen = std.num.max(geo.h - geo.line() * 2.0, geo.line()).to_f64()
             s.data.page[0].top += match key {
-                .Up => if mods.cmd { -far } else { -LINE_H.to_f64() * 2.0 }
-                .Down => if mods.cmd { far } else { LINE_H.to_f64() * 2.0 }
+                .Up => if mods.cmd { -far } else { -geo.line().to_f64() * 2.0 }
+                .Down => if mods.cmd { far } else { geo.line().to_f64() * 2.0 }
                 .PageUp => -screen
                 .PageDown => screen
                 .Space => if mods.shift { -screen } else { screen }
@@ -673,12 +683,17 @@ fn Sheet.value(mut g: Sheet, mut p: std.json.Pull, indent: u64, top: bool) fails
                 if !words { if !g.fresh && g.col > 0 { g.line(indent) }; g.fresh = false; g.wrap(list, indent, .Number); p.skip_value()?; return }
             }
             p.enter_array()?
+            let (last, tall) = (g.out.len(), false)
             while p.next_elem_kind()? is .Some(_) {
                 if g.out.len() > PAGE_BYTES { p.skip_value()?; continue }
+                // Items of several lines, like the messages of a chat, get some air between them.
+                if tall { g.soft.push((g.out.len(), g.out.len() + 1)); g.out.push("\n") }
                 g.line(indent)
+                last = g.out.len()
                 g.put("- ", .Punctuation)
                 g.fresh = true
                 g.value(mut p, indent + 2, false)?
+                tall = g.out[last..g.out.len()].contains("\n")
             }
         }
         .Object => {
@@ -692,6 +707,12 @@ fn Sheet.value(mut g: Sheet, mut p: std.json.Pull, indent: u64, top: bool) fails
                 let name = std.json.key_str(raw)?
                 g.put(if name == "" || name.contains("\n") { "\"${std.text.from_utf8_lossy(raw)}\"" } else { move name }, .Property)
                 g.put(":", .Punctuation)
+                // Who says it is what someone looks for in a chat.
+                if std.json.key_str(raw)? == "role" && p.peek_kind()? is .Str {
+                    let who = p.read_str()?
+                    if who != "" && who.len() < 40 && !who.contains("\n") { g.gap(); g.put(who, .Function) } else { g.text(who, indent + 2) }
+                    continue
+                }
                 g.value(mut p, indent + 2, false)?
             }
             if !some { g.gap(); g.put("{}", .Punctuation) }

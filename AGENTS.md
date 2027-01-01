@@ -23,19 +23,24 @@ blood build bloodpanel.bench.main -o /tmp/bloodpanel-bench && /tmp/bloodpanel-be
 - `find.blood` (no I/O): finding and replacing text in one file, regexes, and `--goto`. `search.blood` (no I/O): the view that searches the folder and replaces in it. `seek.blood`: the thread that does it.
 - `view.blood` draws the title strip, text and diff and takes raw input. `list.blood` draws the file list, and `table.blood` tables.
 - `looks.blood`: both themes' colors, and the buttons and icons everything shares. `looks_tests.blood` checks that text has a contrast of at least 4.5:1 on everything it's drawn on, so add new pairs there. `page.blood`: Markdown as a page. `picture.blood`: the pictures on it.
+- `scroll.blood` (no I/O): the strip on the right, with the handle and marks for changes, matches and problems. `menu.blood`: the Mac's menu bar.
 - `tabs.blood` (no I/O): the tabs. `settings.blood` (no I/O): the settings popup.
 - `start.blood` (no I/O): the first screen, and what shows beside the file list while no file is open.
 - `disk.blood`: loading, saving, listing folders and the clipboard. `git.blood`: `HEAD`, changed files and the folder watcher. `main.blood`: startup and the window. `bench.blood`: timings.
-- macOS keeps the top 32 points of the window for dragging it, so nothing there can be clicked. That strip (`TITLE_H`) only holds the title, and every button goes below it.
+- macOS keeps the top 32 points of the window for dragging it, so nothing there can be clicked. That strip (`TITLE_H`) only holds the title, which is the file's path (`App.title`), cut at the start when it's long. Every button goes below it.
 - The file list has two tabs, Files and Changes. Changes groups what Git reports, and opening a file from it shows the text with its diff.
-- Settings (Cmd+, or the button under the file list) holds the theme, which follows macOS unless someone chooses one, and whether pages show pictures from the web. Both are saved in `~/Library/Application Support/BloodPanel/settings.json`. Set `HOME` to another folder when testing, so the owner's settings stay as they are.
+- Settings (Cmd+, or the button under the file list) holds the theme, which follows macOS unless someone chooses one, and whether pages show pictures from the web. Both are saved, with the text size, in `~/Library/Application Support/BloodPanel/settings.json`. Set `HOME` to another folder when testing, so the owner's settings stay as they are.
 - Loading the icons (SF Symbols) takes about 35 ms, so the first frame leaves room for them and the second draws them (`App.icons`).
 - `App.tabs` holds paths, and `App.files` what's open. Looking at a file puts it in one shared tab, in italics (`App.preview`), which the next file takes over. A second click or an edit keeps it. A file whose shared tab was taken over stays in `App.files` with its place, and closing a tab lets go of the file.
 - `App.at` is `NO_FILE` when no file is open, so check it before using it. Closing something with unsaved edits asks first (`Closing`).
 - Cmd+W closes the tab, or the window when no file is open, which is why the window is `tabbed`. Cmd+Shift+T opens the last closed one, and Ctrl+Tab, Cmd+Shift+[ and ], Cmd+Option+Left and Right, and Cmd+1 to 9 go to another.
 - F7 and Shift+F7, or the arrows in the header, go through every change in the file and then on to the next file that Git lists (`App.next_file`), in the order of the Changes tab, and around the end. New and deleted files count as one stop, and a file that can't be opened is skipped. `App.left_off` is where to go on from after the file on screen stops being listed.
 - A folder opens on its first change once Git has answered, unless someone has already gone somewhere (`App.starting`).
-- The header leaves things out as it gets narrower (`ROOMY_W`, `TIGHT_W`). Check it at 540 points.
+- The tabs and what belongs to the file share one row. Under 700 points (`ONE_ROW_W`) that gets a row of its own. It says less when there's less room, in four steps (`App.fit_controls`), which guess widths in `controls_w`, so change that together with `draw_controls`. Check it at 540 points.
+- Opening a file unfolds its folders in the list and scrolls to it (`find_in_list`).
+- The scroll strip only draws when a file doesn't fit. Each of its marks looks up what's in its part of the file with binary searches (`marks_in`), so a million matches cost as much as a few.
+- Cmd+Plus, Cmd+Minus and Cmd+0 change the size of text, tables and pages (`App.pt`), which is saved in the settings. Everything around them keeps its size. Get heights from `Geo.line`, `row` and `head`, never from a constant.
+- Every item in the menu bar presses its own shortcut, so menus and keys can't differ. A test checks that each one does something. `menu.blood` talks to Objective-C's library directly, because Blood 0.0.28 refuses its `objc` package in other projects.
 - Cmd+O asks for a file or a folder (`App.pick`, with `ui.desktop.open_files`, which only macOS can do for both at once). A folder takes over a window with nothing open. Otherwise it gets its own window, which is another process (`another`), so `App.root` is only ever set once.
 - `recent`, next to `settings.json`, holds the last eight files and folders that were opened, one on each line. Folders end in a slash.
 - Rows and lines differ while a diff shows, because removed lines take up rows. Convert with `row_of`, `place_of` and `Editor.line_at`.
@@ -77,7 +82,9 @@ blood build bloodpanel.bench.main -o /tmp/bloodpanel-bench && /tmp/bloodpanel-be
 - While replacing, a folder search lists up to 20,000 lines, and leaves out Parquet.
 - A line in a folder search always shows its first match and what replaces it, starting with … when it has to. `fit_spot` counts the matches that don't fit whole, and the line ends with "2 more", or "2+ more" when `Spot.rest` says there are others past the text it keeps. Totals get a + too when a file has more lines than are listed.
 - In one `ui` node, every `paint_rect` is drawn under every `paint_text`, so a rectangle can't cover text. Draw only the part that should show (`draw_part`).
-- Match case, Regex and Replace are symbols, as in VS Code. `draw_tip` names the one under the pointer. It works out where that is from the widths in the bar, so change both together. In a pane under 560 points (`SCOPES_W`), All, Files and Text move down next to "Only in". The window can't be smaller than 540 x 320.
+- Match case, Regex and Replace are symbols, as in VS Code. In a pane under 560 points (`SCOPES_W`), All, Files and Text move down next to "Only in". The window can't be smaller than 540 x 320.
+- Every `icon_button` shows its name and shortcut when the pointer rests on it (`App.tip`). Write them as `Name  ⌘X`, with two spaces. Screen readers get the name.
+- A table cuts numbers after six decimals (`Cell.stop`). Copying, searching and the record use all of them.
 - Shortcuts for the whole window go in `draw` and in `window_key`, or the text takes them first.
 - Tests that call `Editor.key` directly skip tables and records. Send a `Msg.Key` instead.
 - Timings from `bench.blood` on the owner's Apple silicon Mac, 1000 x 720 at 2x, three runs each. A 120 Hz frame allows 8.3 ms.

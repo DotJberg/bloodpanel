@@ -135,7 +135,7 @@ test "whatever happens to the tabs, they match the files and no edit gets lost" 
                 }
                 // Another file on screen brings its tab into sight.
                 if a.tab_here() is .Some(i) && a.tabs[i] != here {
-                    let (first, end, _, _) = a.tabs_seen(layout(a, a.w, a.h, a.cw).pane)
+                    let (first, end, _, _) = a.tabs_seen(a.tabs_room(layout(a, a.w, a.h, a.cw)))
                     assert i >= first && i < end
                 }
             }

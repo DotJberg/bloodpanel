@@ -120,12 +120,13 @@ pub fn button(mut v: ui.View<Msg>, hue: Hues, key: str, label: str, kind: Button
     v.button_box(key, label, .Hug, .Fixed(BUTTON_H), look, move msg)
 }
 
-/// A square button with a picture, or with `Aa` or `.*` on it. `label` is for screen readers.
+/// A square button with a picture, or with `Aa` or `.*` on it. `label` is its name, which shows when the
+/// pointer rests on it, and after two spaces its shortcut.
 pub fn icon_button(mut v: ui.View<Msg>, hue: Hues, key: str, label: str, symbol: str, kind: Button, move msg: Msg) {
     v.stack(key, ui.Box { w: .Fixed(BUTTON_H), h: .Fixed(BUTTON_H) }) { mut v =>
         let look = button_look(mut v, hue, "action", kind, 0.0)
         v.button_box("action", "", .Fill, .Fill, look, move msg)
-        v.describe_label(label)
+        v.describe_label(label[0..label.find("  ") ?? label.len()])
         let ink = rgb(if kind == .Quiet { hue.soft } else { hue.text })
         if symbol == "Aa" || symbol == ".*" {
             let words = v.style(ui.Style { color: .Some(ink), font: ui.Font.aligned(13.0, ui.FACE_MEDIUM, .Center) })
@@ -133,6 +134,9 @@ pub fn icon_button(mut v: ui.View<Msg>, hue: Hues, key: str, label: str, symbol:
         } else {
             v.col("over", ui.Box { h: .Fill, pad: ui.Insets.all(5.0) }) { mut v => v.decorative(); picture(mut v, hue, "icon", symbol, 16.0, 13.0, ink) }
         }
+    }
+    v.on_input_masked(ui.InputMask.pointer()) { move ev =>
+        match ev.kind { .Move => .Send(.Tip { text: label.clone(), at: ev.rect }), .Leave => .Send(.TipOff), _ => .Pass }
     }
 }
 
@@ -216,4 +220,23 @@ pub fn draw_icon(mut v: ui.View<Msg>, hue: Hues, name: str) {
         }
     }
     v.decorative()
+}
+
+/// The name of the button under the pointer, and its shortcut.
+pub struct Tip { pub text: str, pub at: ui.Rect, pub shows: bool = false }
+
+/// Drawn last, over everything else, just below the button and inside the window.
+fn draw_tip(tip: Tip, mut v: ui.View<Msg>, hue: Hues) {
+    let font = ui.Font.sized(11.0, ui.FACE_MEDIUM)
+    let w = v.measure_text(tip.text, font) + 18.0
+    let x = std.num.max(std.num.min(tip.at.x, v.width() - w - 6.0), 6.0)
+    let low = tip.at.y + tip.at.h + 5.0
+    let y = if low + 24.0 > v.height() { tip.at.y - 29.0 } else { low }
+    v.col("tip", ui.Box { style: v.style(ui.Style { overlay: true, blocks_input: false }), pad: ui.Insets { top: y, left: x, specified: true } }) { mut v =>
+        v.decorative()
+        let look = v.style(ui.Style { bg: .Some(rgb(hue.text)), radius: 5.0, pad: ui.Insets.xy(8.0, 4.0) })
+        v.row("box", ui.Box { w: .Fixed(w), h: .Fixed(24.0), align: .Center, style: look }) { mut v =>
+            v.text("label", tip.text, v.style(ui.Style { color: .Some(rgb(hue.page)), font }))
+        }
+    }
 }

@@ -1,0 +1,127 @@
+/// Tests for finding your place: the title, the top row, the scroll strip, the size of the text and the menus.
+namespace bloodpanel
+
+test "a path that doesn't fit loses folders from the start, and then the end of its name" {
+    let all = ""
+    let path: str = "src/lib/a.txt"
+    while shorter(path) is .Some(less) { all.push("$less "); path = less }
+    assert all.starts_with("\u{2026}/lib/a.txt \u{2026}/a.txt ")
+    assert path.len() < 12
+}
+
+test "the title says which file it is, where, and whether it was edited" {
+    let a = App { root: "/home/me/work", home: "/home/me" }
+    assert a.title() == ("work", "")
+    a.files = [Editor.open("/home/me/work/src/a.txt", "a\n"), Editor.open("/home/me/notes.txt", "b\n")]
+    a.at = 0
+    assert a.title() == ("src/a.txt", " \u{2014} work")
+    a.at = 1
+    assert a.title().0 == "~/notes.txt"
+    a.files[1].put("x", .Typing)
+    assert a.title().1.ends_with("edited")
+}
+
+const STRIP_GEO: Geo = Geo { w: 700.0, h: 400.0, cw: 8.0 }
+
+test "the handle in the scroll strip shows where you are, and dragging it goes there" {
+    assert handle(400.0, 400.0, 0.0, 400.0) is .None
+    assert handle(800.0, 400.0, 400.0, 400.0) == .Some((200.0, 200.0))
+    // It never gets too small to grab.
+    assert handle(4_000_000.0, 400.0, 0.0, 400.0) == .Some((0.0, HANDLE_LEAST))
+    let s = Editor.open("a.txt", std.text.repeat("line\n", 2000))
+    let (all, seen, _) = s.reach(STRIP_GEO)
+    // Somewhere else on the strip brings the handle there, and holding on moves it along.
+    s.on(.Bar { y: 200.0, geo: STRIP_GEO }, mut ui.Cmds.new<Msg>())
+    assert std.f64.abs(s.top - (all - seen) / 2.0) < 1.0
+    s.on(.Bar { y: 900.0, geo: STRIP_GEO }, mut ui.Cmds.new<Msg>())
+    assert std.f64.abs(s.top - (all - seen)) < 1.0
+    s.on(.BarOff, mut ui.Cmds.new<Msg>())
+    assert s.hold is .None
+}
+
+test "the scroll strip marks changes, matches and problems where they are" {
+    let lines: Vec<str> = []
+    for i in 0..1000 { lines.push("line $i") }
+    let s = Editor.open("a.txt", std.text.join(lines, "\n"))
+    lines[500] = "different"
+    s.set_base(.Some(std.text.join(lines, "\n")))
+    s.find.open = true
+    s.find.field.set("line 250")
+    s.find_all()
+    let at = STRIP_GEO.line().to_f64()
+    for (line, want) in [(499u64, (false, false)), (500, (true, false)), (501, (false, false)), (249, (false, false)), (250, (false, true)), (251, (false, false))] {
+        let (change, hit, _) = s.marks_in(line.to_f64() * at, (line + 1).to_f64() * at, STRIP_GEO, DARK)
+        assert (!(change is .None), hit) == want
+    }
+}
+
+test "bigger text keeps the same line at the top, and is remembered" {
+    provide { std.sys.Host, std.os.Libc, ui.WindowHost } {
+        let temp = std.r#test.TempDir.with_prefix("bloodpanel")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let a = App {}
+        a.read_settings(temp.path())
+        a.files = [Editor.open("a.txt", std.text.repeat("line\n", 500))]
+        a.at = 0
+        a.files[0].top = (STRIP_GEO.line() * 100.0).to_f64()
+        for _ in 0..3 { act(mut a, .Zoom(1)) }
+        assert a.pt == FONT_PT + 3.0
+        assert std.f64.abs(a.files[0].top / Geo { w: 1.0, h: 1.0, cw: 1.0, pt: a.pt }.line().to_f64() - 100.0) < 0.1
+        let b = App {}
+        b.read_settings(temp.path())
+        assert b.pt == a.pt
+        for _ in 0..50 { act(mut a, .Zoom(1)) }
+        assert a.pt == PT_MOST
+        act(mut a, .Zoom(0))
+        assert a.pt == FONT_PT
+    }
+}
+
+test "opening a file unfolds its folder in the list" {
+    provide { std.sys.Host, std.os.Libc, ui.WindowHost } {
+        with_folder { dir =>
+            let assert .Ok(a) = open_any(dir)
+            a.on(.Size { w: 1000.0, h: 700.0, cw: 8.0 }, mut ui.Cmds.new<Msg>())
+            assert !a.unfolded.contains_str("$dir/sub")
+            choose(mut a, "$dir/sub/a.txt")
+            assert a.unfolded.contains_str("$dir/sub")
+            let shown = false
+            for item in a.items { if item.path == "$dir/sub/a.txt" { shown = true } }
+            assert shown
+        }?
+    }
+}
+
+test "what belongs to the file says less when there's less room" {
+    let a = App { root: "/p" }
+    let s = Editor.open("/p/a.txt", "one\ntwo\n")
+    s.set_base(.Some("one\n2\n"))
+    a.files = [move s]
+    a.at = 0
+    let (last, least) = (0u64, 10_000.0f32)
+    for w in [1400.0f32, 700.0, 420.0, 260.0] {
+        let (step, used) = a.fit_controls([], layout(a, w, 700.0, 8.0))
+        assert step >= last && used <= least
+        last = step
+        least = used
+    }
+    assert last > 0
+}
+
+test "every menu item's shortcut does something" {
+    let a = App { root: "/p", home: "/h" }
+    a.files = [Editor.open("/p/a.txt", "one\n")]
+    a.at = 0
+    let idle = ""
+    for (_, name, key, mods) in MENU {
+        if name == "" { continue }
+        let scene = ui.Scene.open<Msg>(64, W, H)
+        let shell = ui.FakeShell {}
+        let _ = scene.step_with(a, mut shell, ui.OutlineText {}, draw)
+        let code: ui.KeyIn = if key == F7 { .F { n: 7 } } else if key == F8 { .F { n: 8 } } else { .Char { ch: std.text.Char.check(key) ?? ' ' } }
+        a.note = ""
+        scene.input_with(mut a, .Key { key: code, mods: ui.Mods { cmd: mods & CMD > 0, shift: mods & SHIFT > 0, opt: mods & OPT > 0, ctrl: mods & CTRL > 0 } }, draw) { mut a, move _msg, move cmds => a.note = "did"; move cmds }
+        if a.note == "" { idle.push("$name, ") }
+    }
+    assert idle == ""
+}

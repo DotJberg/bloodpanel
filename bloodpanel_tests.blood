@@ -95,7 +95,7 @@ test "language comes from the extension" {
 test "clicking, dragging and copying" {
     let s = Editor.open("a.txt", "hello world\nsecond line\n")
     let gutter: f32 = 80.0
-    feed(mut s, [.Down { x: 799.0, y: TITLE_H + 5.0 }, .Move { x: 799.0, y: TITLE_H + 25.0 }, .Up { x: 799.0, y: TITLE_H + 25.0 }])
+    feed(mut s, [.Down { x: 780.0, y: TITLE_H + 5.0 }, .Move { x: 780.0, y: TITLE_H + 25.0 }, .Up { x: 780.0, y: TITLE_H + 25.0 }])
     assert s.sel.anchor == 11
     assert s.sel.caret == 23
     feed(mut s, [.Focus { id: EDITOR() }, .Key { key: .Char { ch: 'c' }, mods: ui.Mods { cmd: true } }])

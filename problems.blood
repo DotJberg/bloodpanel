@@ -152,7 +152,16 @@ pub fn yaml_problem(text: str) -> Option<(u64, str)> {
         _ if e.msg.starts_with("mapping values") => "This colon can't be here. If it's part of the text, put quotes around the text."
         _ if e.msg.starts_with("expected ':'") => "There's a colon missing here."
         _ if e.msg.starts_with("expected ','") => "There's a comma or a closing bracket missing here."
-        _ => "YAML doesn't allow this here: ${e.msg}."
+        _ if e.msg.contains("trailing content") && text[at..text.len()].starts_with(":") => "This line is indented too far, or there's a colon too many."
+        _ if e.msg.contains("trailing content") => "There's something extra after the value."
+        _ if e.msg.contains("whitespace after ':'") => "There's a space missing after the colon."
+        _ if e.msg.contains("indicator") => "Text can't start with this character. Put quotes around the text."
+        _ if e.msg.starts_with("block sequence entries") => "A list can't start here. Put it on the next line."
+        _ if e.msg.starts_with("block mapping keys") => "A name can't start here. Put it on the next line."
+        _ if e.msg.contains("span multiple lines") => "This name goes over more than one line, or there's a colon missing."
+        _ if e.msg.contains("end of document") || e.msg.contains("unexpected token") => "This doesn't belong here. Check the indentation, and the line above."
+        _ if e.msg.contains("control character") || e.msg.contains("non-character") => "There's an invisible character here that YAML doesn't allow."
+        _ => "YAML doesn't allow this here (${e.msg})."
     }
     .Some((at, move what))
 }
@@ -255,16 +264,26 @@ pub fn Editor.problem_here(s: Editor) -> (u64, bool) {
     (0, false)
 }
 
-/// The problem on a line or a row.
-pub fn Data.problem_at(d: Data, place: u64, rows: bool) -> Option<view Problem> from { d } {
+/// The first problem on a line or a row at or after `place`.
+fn Data.problem_from(d: Data, place: u64, rows: bool) -> Option<view Problem> from { d } {
     if d.hidden { return .None }
     let (lo, hi) = (0u64, d.problems.len())
     while lo < hi {
         let mid = lo + (hi - lo) / 2
         if (if rows { d.problems[mid].row } else { d.problems[mid].line }) < place { lo = mid + 1 } else { hi = mid }
     }
-    if lo >= d.problems.len() || (if rows { d.problems[lo].row } else { d.problems[lo].line }) != place { return .None }
     d.problems.get_view(lo)
+}
+
+/// The problem on a line or a row.
+pub fn Data.problem_at(d: Data, place: u64, rows: bool) -> Option<view Problem> from { d } {
+    let p = d.problem_from(place, rows) ?? return .None
+    if (if rows { p.row } else { p.line }) == place { .Some(p) } else { .None }
+}
+
+/// Whether any of the lines or rows `from..end` have one.
+fn Data.has_problem(d: Data, from: u64, end: u64, rows: bool) -> bool {
+    if d.problem_from(from, rows) is .Some(p) { (if rows { p.row } else { p.line }) < end } else { false }
 }
 
 /// Puts the caret on a problem in the text.
@@ -289,19 +308,19 @@ fn Editor.next_problem(mut s: Editor, geo: Geo) {
 }
 
 /// Goes back to text when a file is too broken for a table or records, with the caret on the
-/// first problem.
-pub fn Editor.settle(mut s: Editor) {
+/// first problem. Lines are `line` points tall.
+pub fn Editor.settle(mut s: Editor, line: f32) {
     if s.data.view == .Text || !s.data.blocked { return }
     s.data.view = .Text
     s.data.waiting = s.data.problems.len() > 0
     s.data.hidden = false
-    s.start_at_problem()
+    s.start_at_problem(line)
 }
 
-/// Opens on the first problem. The window's size isn't known here, but ten lines down fits in any.
-fn Editor.start_at_problem(mut s: Editor) {
+/// Opens on the first problem, with lines `line` points tall. The window's size isn't known here, but ten lines down fits in any.
+fn Editor.start_at_problem(mut s: Editor, line: f32) {
     s.caret_to_problem(0)
-    s.top = s.buf.line_of(s.sel.caret).saturating_sub(10).to_f64() * LINE_H.to_f64()
+    s.top = s.buf.line_of(s.sel.caret).saturating_sub(10).to_f64() * line.to_f64()
 }
 
 /// Keeps problems on their lines while the text around them changes. They're looked for again

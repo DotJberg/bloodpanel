@@ -270,7 +270,7 @@ fn Search.key(mut s: Search, key: ui.KeyIn, h: f32) {
 }
 
 /// Opens a result, or folds a file's lines away. True when it opened something.
-fn App.open_found(mut a: App, row: u64, geo: Geo) -> bool {
+fn App.open_found(mut a: App, row: u64) -> bool {
     let rows = a.search.rows()
     if row >= rows.len() { return false }
     // What was replaced shows best as changes.
@@ -296,7 +296,7 @@ fn App.open_found(mut a: App, row: u64, geo: Geo) -> bool {
         .Heading(_) => return false
     }
     a.picked = ""
-    a.todo = .Some(.Open { path: "${a.root}/$path", diff, geo, to: move to })
+    a.todo = .Some(.Open { path: "${a.root}/$path", diff, to: move to })
     true
 }
 
@@ -378,7 +378,7 @@ pub fn App.search_on(mut a: App, msg: Msg, mut cmds: ui.Cmds<Msg>) -> bool {
             cmds.focus(SEARCH())
         }
         .SearchKey { key, h } => a.search.key(key, h)
-        .SearchPick { row, geo } => cmds.focus(if a.open_found(row, geo) { EDITOR() } else if a.search.replace { SEARCH_WITH() } else { SEARCH() })
+        .SearchPick { row, .. } => cmds.focus(if a.open_found(row) { EDITOR() } else if a.search.replace { SEARCH_WITH() } else { SEARCH() })
         .SearchWheel { dy, h } => {
             let most = a.search.rows().len().to_f64() * ROW_H.to_f64() + ROW_H.to_f64() - h.to_f64()
             a.search.top = std.num.clamp(a.search.top + dy.to_f64(), 0.0, std.num.max(most, 0.0))
@@ -417,15 +417,14 @@ pub fn draw_search(a: App, mut v: ui.View<Msg>, hue: Hues, geo: Geo) {
     let bad = s.needle.why != "" && s.field.value != ""
     let quiet = v.style(ui.Style { color: .Some(rgb(if bad { hue.warn } else { hue.soft })) })
     v.row("search", ui.Box { h: .Fixed(FIND_H), align: .Center, gap: 8.0, style: look }) { mut v =>
-        draw_list_button(a, mut v, hue)
         draw_query(mut v, hue, "Search files and text", s.field) { move change => .SearchEdit(move change) }
         v.on_key(.Enter, ui.Mods {}, .SearchPick { row: s.picked, geo })
         v.on_key(.Tab, ui.Mods {}, .FocusOn(if s.replace { SEARCH_WITH() } else { SEARCH_ONLY() }))
         search_keys(s, mut v, height)
         draw_how(mut v, hue, s.how) { how => .SearchHow(how) }
-        icon_button(mut v, hue, "replace", "Replace", "arrow.2.squarepath", if s.replace { .On } else { .Plain }, .SearchReplace)
+        icon_button(mut v, hue, "replace", "Replace  \u{21E7}\u{2318}H", "arrow.2.squarepath", if s.replace { .On } else { .Plain }, .SearchReplace)
         if geo.w >= SCOPES_W { draw_scopes(s, mut v, hue, 150.0) }
-        icon_button(mut v, hue, "close", "Close", "xmark", .Quiet, .SearchClose)
+        icon_button(mut v, hue, "close", "Close  esc", "xmark", .Quiet, .SearchClose)
     }
     if s.replace {
         let n = s.ticked()
@@ -441,7 +440,8 @@ pub fn draw_search(a: App, mut v: ui.View<Msg>, hue: Hues, geo: Geo) {
         }
     }
     v.row("only", ui.Box { h: .Fixed(FIND_H), align: .Center, gap: 8.0, style: look }) { mut v =>
-        draw_query(mut v, hue, "Only in, such as: src, *.json, !tests", s.only) { move change => .SearchOnly(move change) }
+        v.text("label", "Only in", v.style(ui.Style { color: .Some(rgb(hue.soft)) }))
+        draw_query(mut v, hue, "src, *.json, !tests", s.only) { move change => .SearchOnly(move change) }
         search_keys(s, mut v, height)
         if geo.w < SCOPES_W { draw_scopes(s, mut v, hue, 126.0) }
         v.text("say", s.said(), quiet)
@@ -565,14 +565,14 @@ fn draw_found(s: Search, row: Found, picked: bool, mut v: ui.View<Msg>, hue: Hue
             let room = (std.num.max(geo.w - gutter - PAD, 0.0) / geo.cw).to_u64()
             let (skip, hidden) = s.fit_spot(p, room)
             let noted = hidden > 0 || p.rest
-            draw_spot(s, p, mut v, hue, gutter - skip.to_f32() * geo.cw, y + drop, geo.cw, if skip > 0 { skip + 1 } else { 0 }, if noted { skip + room.saturating_sub(NOTE_COLS) } else { std.u64.MAX })
+            draw_spot(s, p, mut v, hue, gutter - skip.to_f32() * geo.cw, y + drop, geo, if skip > 0 { skip + 1 } else { 0 }, if noted { skip + room.saturating_sub(NOTE_COLS) } else { std.u64.MAX })
             if skip > 0 {
-                let _ = draw_span("\u{2026}", mut v, hue, 0, 3, 0, y + drop, 0.0 - gutter, geo.cw, rgb(hue.quiet))
+                let _ = draw_span("\u{2026}", mut v, hue, 0, 3, 0, y + drop, 0.0 - gutter, geo, rgb(hue.quiet))
             }
             if noted {
                 let more = "${grouped(hidden + if p.rest { 1 } else { 0 })}${if p.rest { "+" } else { "" }} more"
                 let w = (more.len() + 2).to_f32() * geo.cw
-                let _ = draw_span(more, mut v, hue, 0, more.len(), 1, y + drop, w - geo.w, geo.cw, rgb(hue.soft))
+                let _ = draw_span(more, mut v, hue, 0, more.len(), 1, y + drop, w - geo.w, geo, rgb(hue.soft))
             }
             if x > 0.0 { draw_tick(mut v, hue, y, !p.off, false) }
             let _ = v.paint_text("${p.line + 1}", ui.PaintText { at: ui.Rect.new(x, y + drop, gutter - PAD - x, LINE_H), color: rgb(hue.quiet), font: ui.Font.aligned(FONT_PT, ui.FACE_MONO, .Right) })
@@ -618,7 +618,7 @@ priv const NOTE_COLS: u64 = 10
 
 /// A line that matches. When it's about to be replaced, the new text shows after the old.
 /// Only columns `lo` to `hi` are drawn, because nothing can be painted over text.
-fn draw_spot(s: Search, p: Spot, mut v: ui.View<Msg>, hue: Hues, x: f32, y: f32, cw: f32, lo: u64, hi: u64) {
+fn draw_spot(s: Search, p: Spot, mut v: ui.View<Msg>, hue: Hues, x: f32, y: f32, geo: Geo, lo: u64, hi: u64) {
     let lexer = syntax.start(language_of(p.path))
     let spans: Vec<syntax.Span> = []
     // A match over several lines still gets one row here, with a mark for each line break.
@@ -634,15 +634,15 @@ fn draw_spot(s: Search, p: Spot, mut v: ui.View<Msg>, hue: Hues, x: f32, y: f32,
             while h < p.hits.len() {
                 let (from, end) = p.hits[h]
                 if !inside && from == i {
-                    draw_back(mut v, x, y, cw, std.num.max(col, lo), std.num.min(columns(text, from, end, col), hi), if swap { hue.cut_strong } else { hue.hit })
+                    draw_back(mut v, x, y, geo.cw, std.num.max(col, lo), std.num.min(columns(text, from, end, col), hi), if swap { hue.cut_strong } else { hue.hit })
                     inside = true
                 }
                 if !inside || end != i { break }
                 if swap {
                     let put = s.put(p, h, mut near)
                     let w = columns(put, 0, put.len(), 0)
-                    draw_back(mut v, x, y, cw, std.num.max(col, lo), std.num.min(col + w, hi), hue.add_strong)
-                    let _ = draw_part(put, mut v, hue, 0, put.len(), col, y, -x, cw, rgb(hue.add_text), lo, hi)
+                    draw_back(mut v, x, y, geo.cw, std.num.max(col, lo), std.num.min(col + w, hi), hue.add_strong)
+                    let _ = draw_part(put, mut v, hue, 0, put.len(), col, y, -x, geo, rgb(hue.add_text), lo, hi)
                     col += w
                 }
                 inside = false
@@ -650,14 +650,14 @@ fn draw_spot(s: Search, p: Spot, mut v: ui.View<Msg>, hue: Hues, x: f32, y: f32,
             }
             if i >= span.end { break }
             if p.text.byte(i) == '\n' {
-                let _ = draw_part("\u{21B5}", mut v, hue, 0, 3, col, y, -x, cw, rgb(hue.quiet), lo, hi)
+                let _ = draw_part("\u{21B5}", mut v, hue, 0, 3, col, y, -x, geo, rgb(hue.quiet), lo, hi)
                 col += 1
                 i += 1
                 continue
             }
             let stop = if h == p.hits.len() { span.end } else { std.num.min(span.end, if inside { p.hits[h].1 } else { p.hits[h].0 }) }
             stop = std.bytes.find_byte(p.text, i, stop, '\n')
-            col = draw_part(text, mut v, hue, i, stop, col, y, -x, cw, ink(hue, span.tone), lo, hi)
+            col = draw_part(text, mut v, hue, i, stop, col, y, -x, geo, ink(hue, span.tone), lo, hi)
             i = stop
         }
     }
@@ -669,12 +669,12 @@ fn draw_back(mut v: ui.View<Msg>, x: f32, y: f32, cw: f32, from: u64, end: u64, 
 }
 
 /// Like `draw_span`, but leaves out what's before column `lo` or after `hi`.
-fn draw_part(text: str, mut v: ui.View<Msg>, hue: Hues, from: u64, end: u64, at_col: u64, y: f32, left: f32, cw: f32, color: ui.Color, lo: u64, hi: u64) -> u64 {
+fn draw_part(text: str, mut v: ui.View<Msg>, hue: Hues, from: u64, end: u64, at_col: u64, y: f32, left: f32, geo: Geo, color: ui.Color, lo: u64, hi: u64) -> u64 {
     let (i, col) = (from, at_col)
     while i < end && col < lo { let (next, w) = step(text, i, end, col); i = next; col += w }
     let (stop, last) = (i, col)
     while stop < end && last < hi { let (next, w) = step(text, stop, end, last); stop = next; last += w }
-    let _ = draw_span(text, mut v, hue, i, stop, col, y, left, cw, color)
+    let _ = draw_span(text, mut v, hue, i, stop, col, y, left, geo, color)
     columns(text, stop, end, last)
 }
 

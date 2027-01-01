@@ -18,6 +18,8 @@ const EDGE_W: f32 = 6.0
 const LIST_HEAD: f32 = 80.0
 const LIST_FOOT: f32 = 36.0
 const SIDE_PAD: f32 = 8.0
+/// Below this width, the list leaves out what would be cut off anyway.
+const SNUG_W: f32 = 200.0
 
 /// Height of the rows, in a window `h` points tall.
 fn list_h(h: f32) -> f32 { std.num.max(h - TITLE_H - LIST_HEAD - LIST_FOOT, ROW_H) }
@@ -49,10 +51,13 @@ pub fn draw_list(a: App, mut v: ui.View<Msg>, hue: Hues, geo: Geo, width: f32) {
         let first = std.num.min((a.list_top / ROW_H.to_f64()).to_u64(), rows.len() - 1)
         let end = std.num.min(first + (height / ROW_H).to_u64() + 2, rows.len())
         let top = (first.to_f64() * ROW_H.to_f64() - a.list_top).to_f32()
-        v.col("tools", ui.Box { h: .Fixed(LIST_HEAD), gap: 8.0, pad: ui.Insets { left: SIDE_PAD, right: SIDE_PAD - EDGE_W, top: 6.0, specified: true } }) { mut v =>
-            draw_link(mut v, hue, "search", "Search", "magnifyingglass", .Some("\u{21E7}\u{2318}F"), .SearchOpen(.Text))
+        v.col("tools", ui.Box { h: .Fixed(LIST_HEAD), gap: 8.0, pad: ui.Insets { left: SIDE_PAD, right: SIDE_PAD - EDGE_W, top: 4.0, specified: true } }) { mut v =>
+            v.row("first", ui.Box { h: .Fixed(28.0), align: .Center, gap: 4.0 }) { mut v =>
+                icon_button(mut v, hue, "hide", "Hide the file list  \u{2318}B", "sidebar.left", .Quiet, .ToggleList)
+                draw_link(mut v, hue, "search", "Search", "magnifyingglass", .Some(if width < SNUG_W { "" } else { "\u{21E7}\u{2318}F" }), .SearchOpen(.Text))
+            }
             let n = a.changes.len()
-            let tabs: Vec<str> = ["Files", if n == 0 { "Changes" } else { "Changes  ${grouped(n)}" }]
+            let tabs: Vec<str> = ["Files", if n == 0 || width < SNUG_W { "Changes" } else { "Changes  ${grouped(n)}" }]
             choices(mut v, hue, "tabs", tabs, if a.side == .Files { 0 } else { 1 }, width - SIDE_PAD * 2.0) { i => .ShowSide(if i == 0 { .Files } else { .Changes }) }
         }
         v.list("rows", ui.Box { h: .Fill, pad: ui.Insets { left: SIDE_PAD - 2.0, specified: true } }, ui.ListAt { first, end, anchor: first, top, sticky: .None, count: rows.len() }) { mut v =>
@@ -64,7 +69,8 @@ pub fn draw_list(a: App, mut v: ui.View<Msg>, hue: Hues, geo: Geo, width: f32) {
                 v.decorative()
             }
             draw_line_of(mut v, "branch", a.branch, 11.5, hue.soft)
-            draw_link(mut v, hue, "settings", "Settings", "gearshape", .None, .Settings(true))
+            if width < SNUG_W { icon_button(mut v, hue, "settings", "Settings  \u{2318},", "gearshape", .Quiet, .Settings(true)) }
+            else { draw_link(mut v, hue, "settings", "Settings", "gearshape", .None, .Settings(true)) }
         }
     }
     v.on_input_masked(ui.InputMask.of(.Wheel).with(.Key).union(ui.InputMask.focus_change())) { move ev =>
@@ -102,7 +108,7 @@ pub fn window_key(key: ui.KeyIn, mods: ui.Mods) -> bool {
     let .Char { ch } = key else { return false }
     if mods.ctrl && mods.shift && (ch == 'g' || ch == 'G') { return true }
     if !mods.cmd { return false }
-    match ch { 'b' | 'o' | 'f' | 'F' | 'g' | 'G' | 'p' | '[' | ']' | '{' | '}' | 'w' | ',' => true, '1' | '2' | '3' | '4' | '5' | '6' | '7' | '8' | '9' => true, 'e' | 'E' | 'h' | 'H' | 't' | 'T' => mods.shift, 's' => mods.opt, _ => false }
+    match ch { 'b' | 'o' | 'f' | 'F' | 'g' | 'G' | 'p' | '[' | ']' | '{' | '}' | 'w' | ',' | '=' | '+' | '-' | '_' | '0' => true, '1' | '2' | '3' | '4' | '5' | '6' | '7' | '8' | '9' => true, 'e' | 'E' | 'h' | 'H' | 't' | 'T' => mods.shift, 's' => mods.opt, _ => false }
 }
 
 fn draw_row(a: App, row: Row, ix: u64, picked: bool, mut v: ui.View<Msg>, hue: Hues, geo: Geo) {

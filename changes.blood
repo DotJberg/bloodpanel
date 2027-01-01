@@ -113,6 +113,13 @@ priv fn hunks_up_to(hunks: [Hunk], line: u64) -> u64 {
     lo
 }
 
+/// The first hunk in lines `from..end`. Removed lines count as the line below them.
+pub fn hunk_in(hunks: [Hunk], from: u64, end: u64) -> Option<u64> {
+    if hunk_near(hunks, from) is .Some(i) { return .Some(i) }
+    let n = hunks_up_to(hunks, from)
+    if n < hunks.len && hunks[n].new < end { .Some(n) } else { .None }
+}
+
 /// The hunk the caret is on, counting the line just below removed ones.
 pub fn hunk_near(hunks: [Hunk], line: u64) -> Option<u64> {
     let n = hunks_up_to(hunks, line)
