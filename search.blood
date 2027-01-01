@@ -132,7 +132,7 @@ pub fn split_spot(text: str) -> (str, Option<(u64, u64)>) {
 /// The file name in a search, and the line to open it at. A colon at the end is a line number
 /// that hasn't been typed yet.
 pub fn name_query(query: str) -> (str, Option<(u64, u64)>) {
-    let text = query.trim()
+    let text = slashed(query.trim())
     split_spot(text[0..if text.len() > 1 && text.ends_with(":") { text.len() - 1 } else { text.len() }])
 }
 
@@ -550,14 +550,14 @@ fn draw_found(s: Search, row: Found, picked: bool, mut v: ui.View<Msg>, hue: Hue
     if picked { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, y, v.width(), ROW_H), fill: rgb(hue.cell) }) }
     match row {
         .Heading(text) => { let _ = v.paint_text(text, ui.PaintText { at: ui.Rect.new(PAD, y + drop, geo.w, LINE_H), color: rgb(hue.quiet), font: ui.Font.sized(11.0, ui.FACE_MEDIUM) }) }
-        .Name(i) => { let _ = v.paint_text(s.names[i], ui.PaintText { at: ui.Rect.new(PAD * 2.0, y + drop, geo.w, LINE_H), color: rgb(hue.text), font: plain }) }
+        .Name(i) => { let _ = v.paint_text(native(s.names[i]), ui.PaintText { at: ui.Rect.new(PAD * 2.0, y + drop, geo.w, LINE_H), color: rgb(hue.text), font: plain }) }
         .File { first, count } => {
             let n: u64 = 0
             for i in first..first + count { if !s.spots[i].off { n += 1 } }
             if x > 0.0 { draw_tick(mut v, hue, y, n == count, n > 0) }
             let path = s.spots[first].path
             let many = if x > 0.0 && n < count { "${grouped(n)} of ${grouped(count)}" } else { "${grouped(count)}${if count == FILE_SPOTS && !s.replace { "+" } else { "" }}" }
-            let _ = v.paint_text("${if s.shut.contains_str(path) { "\u{25B8}" } else { "\u{25BE}" }}  $path   $many", ui.PaintText { at: ui.Rect.new(x + PAD, y + drop, geo.w, LINE_H), color: rgb(hue.soft), font: ui.Font.sized(FONT_PT, ui.FACE_MEDIUM) })
+            let _ = v.paint_text("${if s.shut.contains_str(path) { "\u{25B8}" } else { "\u{25BE}" }}  ${native(path)}   $many", ui.PaintText { at: ui.Rect.new(x + PAD, y + drop, geo.w, LINE_H), color: rgb(hue.soft), font: ui.Font.sized(FONT_PT, ui.FACE_MEDIUM) })
         }
         .Spot(i) => {
             let p = s.spots[i]

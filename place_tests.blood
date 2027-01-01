@@ -56,7 +56,7 @@ test "the scroll strip marks changes, matches and problems where they are" {
 }
 
 test "bigger text keeps the same line at the top, and is remembered" {
-    provide { std.sys.Host, std.os.Libc, ui.WindowHost } {
+    provide { std.sys.Host, std.os.Libc, Win, ui.WindowHost } {
         let temp = std.r#test.TempDir.with_prefix("bloodpanel")?
         defer std.r#test.TempDir.close_quiet(move temp)
         let a = App {}
@@ -78,7 +78,7 @@ test "bigger text keeps the same line at the top, and is remembered" {
 }
 
 test "opening a file unfolds its folder in the list" {
-    provide { std.sys.Host, std.os.Libc, ui.WindowHost } {
+    provide { std.sys.Host, std.os.Libc, Win, ui.WindowHost } {
         with_folder { dir =>
             let assert .Ok(a) = open_any(dir)
             a.on(.Size { w: 1000.0, h: 700.0, cw: 8.0 }, mut ui.Cmds.new<Msg>())

@@ -145,7 +145,7 @@ pub fn App.of(move file: Editor) -> App { let path = file.path.clone(); App { fi
 
 /// The path as shown to people: relative to the open folder.
 pub fn App.short(a: App, path: str) -> str {
-    if a.root != "" && std.path.is_under_in(.Posix, path, a.root) { std.path.relative(a.root, path) } else { path.clone() }
+    if a.root != "" && std.path.is_under_in(.Posix, path, a.root) { slashed(std.path.relative(a.root, path)) } else { path.clone() }
 }
 
 /// The groups that changed files are listed in, and the letters in each.
@@ -345,7 +345,31 @@ fn App.follow(mut a: App, link: u64) {
 /// The path that a page means by `path`. A slash in front is the top of the project, like it is on GitHub.
 fn App.linked(a: App, path: str) -> str {
     let dir: str = std.path.parent(a.files[a.at].path) ?? ""
+    if WIN { return on_drive(dir, if path.starts_with("/") { a.root } else { dir }, slashed(path)) }
     if path.starts_with("/") && a.root != "" { "${a.root}$path" } else if path.starts_with("/") || dir == "" { path.clone() } else { std.path.normalize("$dir/$path") }
+}
+
+/// The path that `path` means in the folder `from`, on the drive or share that `dir` is on. It never
+/// leaves that, because Windows sends the person's login to any computer that it asks for a picture.
+fn on_drive(dir: str, from: str, path: str) -> str {
+    let top: u64 = 0
+    if dir.len() > 1 && dir.byte(1) == ':' {
+        top = 2
+    } else if dir.starts_with("//") {
+        // The computer and its share.
+        top = 2
+        let names: u64 = 0
+        while top < dir.len() {
+            if dir.byte(top) == '/' {
+                names += 1
+                if names == 2 { break }
+            }
+            top += 1
+        }
+    }
+    let rest: str = if from.len() >= top { from[top..from.len()] } else { "" }
+    if top == 0 && !rest.starts_with("/") && !path.starts_with("/") { return slashed(std.path.normalize(if rest == "" { path.clone() } else { "$rest/$path" })) }
+    "${dir[0..top]}${slashed(std.path.normalize("/$rest/$path"))}"
 }
 
 /// Turns `%20` and the like back into what they stand for.

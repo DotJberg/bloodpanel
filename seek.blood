@@ -71,7 +71,7 @@ fn send(out: std.sync.Sink<Answer>, host: u64, move part: Answer) -> bool needs 
 
 /// Every file that Git wouldn't ignore, sorted, from `root`.
 pub fn files_under(root: str) -> Vec<str> needs { std.sys.Fs } {
-    let options = walk.Options.from_strs([root.clone()])
+    let options = walk.Options.from_strs([folder_at(root)])
     options.hidden = true
     let w = walk.Walk.new(move options)
     let out: Vec<str> = []
@@ -174,12 +174,13 @@ pub fn spots_in(path: str, text: str, needle: Needle, most: u64, mut gave_up: bo
 pub fn globs_in(text: str) -> Vec<walk.Glob> {
     let out: Vec<walk.Glob> = []
     let (from, depth) = (0u64, 0u64)
-    for at in 0..text.len() + 1 {
-        let c = if at < text.len() { text.byte(at) } else { ',' }
+    let typed = slashed(text)
+    for at in 0..typed.len() + 1 {
+        let c = if at < typed.len() { typed.byte(at) } else { ',' }
         if c == '{' { depth += 1 } else if c == '}' { depth = depth.saturating_sub(1) }
         // The commas in `*.{js,ts}` belong to it.
-        if c != ',' || (depth > 0 && at < text.len()) { continue }
-        let part = text[from..at].trim()
+        if c != ',' || (depth > 0 && at < typed.len()) { continue }
+        let part = typed[from..at].trim()
         from = at + 1
         let no = part.starts_with("!")
         let name = part[if no { 1 } else { 0 }..part.len()].trim()

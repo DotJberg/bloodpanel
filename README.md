@@ -22,7 +22,7 @@ AI agents write more of our code, so we spend less time typing it and more time 
 - Edits and saves when you need to
 - Shows JSON, JSONL, CSV, TSV and Parquet files as tables and records, even large ones
 - Has one search box for files and text
-- Runs on macOS and Linux. Windows is planned
+- Runs on macOS, Linux and Windows
 
 It won't have AI features, extensions or a debugger.
 

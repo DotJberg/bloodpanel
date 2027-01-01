@@ -99,7 +99,7 @@ fn App.tab_name(a: App, i: u64) -> str {
     for k in 0..a.tabs.len() {
         if k == i || (std.path.file_name(a.tabs[k]) ?? "") != name { continue }
         let dir: str = std.path.parent(a.short(a.tabs[i])) ?? ""
-        return if dir == "" || dir == "." { name } else { "$name \u{2014} $dir" }
+        return if dir == "" || dir == "." { name } else { "$name \u{2014} ${native(dir)}" }
     }
     name
 }

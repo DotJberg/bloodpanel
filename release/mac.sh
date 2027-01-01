@@ -26,6 +26,10 @@ for spec in 64:32x32@2x 128:128x128 256:128x128@2x 256:256x256 512:256x256@2x 51
 done
 iconutil -c icns "$icons" -o "$app/Contents/Resources/BloodPanel.icns"
 
+# The licences of everything in the program, which have to come with it.
+blood=${BLOOD_HOME:-$HOME/.blood}/toolchains/v$(sed -n 's/^ *toolchain: "\(.*\)"/\1/p' package.blood)
+for file in LICENSE "$blood"/{LICENSE,THIRD-PARTY-NOTICES.md,UNICODE-LICENSE.txt}; do cat "$file"; printf '\n\n========\n\n'; done > "$app/Contents/Resources/LICENSES.txt"
+
 # Without a certificate it only runs on this Mac.
 if [ -n "${SIGN:-}" ]; then codesign --force --options runtime --timestamp --sign "$SIGN" "$app"
 else codesign --force --options runtime --sign - "$app"; fi

@@ -3,6 +3,7 @@ Package {
     version: "0.1.0"
     toolchain: "0.0.30"
     entry: "bloodpanel.main"
+    windows: Windows { icon: "assets/logo/bloodpanel.ico", product: "BloodPanel", description: "BloodPanel", copyright: "Copyright (c) 2026 Jarrett Goldberg" }
     deps: [
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
         Dep { name: "ui.app", source: .Blood, allow_ffi: true }
@@ -27,6 +28,11 @@ Package {
     ]
     // For `std.os.save_atomic`, which keeps permissions and survives a power cut, and to wake the
     // window when Git status is ready.
-    // `unsetenv` and `mallopt` are for Linux, see `system.blood`. The rest is for the Mac's menu bar.
-    ffi: Ffi { symbols: ["blood_ui_post_event", "unsetenv", "mallopt", "bloodpanel_menu_pick", "bloodpanel_open_files", "objc_getClass", "objc_msgSend", "sel_registerName", "class_addMethod"] }
+    // `unsetenv` and `mallopt` are for Linux, and the four from `AttachConsole` on for Windows, see
+    // `system.blood`. The rest is for the Mac's menu bar.
+    ffi: Ffi { symbols: ["blood_ui_post_event", "unsetenv", "mallopt", "bloodpanel_menu_pick", "bloodpanel_open_files", "objc_getClass", "objc_msgSend", "sel_registerName", "class_addMethod", "AttachConsole", "GetStdHandle", "ReplaceFileW", "RegGetValueW"]
+        // A window program, so no console opens with it. `libvcruntime` puts Visual C++'s runtime inside,
+        // because a new Windows doesn't have its DLL.
+        windows: Link { ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"], libs: ["libvcruntime", "advapi32"] }
+    }
 }

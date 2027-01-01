@@ -13,7 +13,7 @@ const EV_WAKE: u64 = 999
 const MOST_BYTES: u64 = 536_870_912
 
 fn repo_of(dir: str) -> Option<git.Repo> needs { std.sys.Fs } {
-    let repo: Option<git.Repo> = try git.open(dir)
+    let repo: Option<git.Repo> = try git.open(folder_at(dir))
     if repo is .Some(r) && r.bare { .None } else { move repo }
 }
 
@@ -27,7 +27,12 @@ fn head_text(repo: git.Repo, name: str) -> Option<str> needs { std.sys.Fs } {
     let store: Option<git.object.Store> = try git.object.Store.open(repo)
     let .Some(st) = store else { return .None }
     st.max_object_bytes = MOST_BYTES
-    let oid: Option<git.Oid> = try git.rev.rev_parse(repo, mut st, "HEAD:${repo.prefix}$name")
+    text_in(repo, mut st, "${repo.prefix}$name")
+}
+
+/// The same, by the path from the top of the project.
+fn text_in(repo: git.Repo, mut st: git.object.Store, path: str) -> Option<str> needs { std.sys.Fs } {
+    let oid: Option<git.Oid> = try git.rev.rev_parse(repo, mut st, "HEAD:$path")
     let .Some(id) = oid else { return .None }
     let blob: Option<Vec<u8>> = try st.read_blob(id)
     let .Some(bytes) = move blob else { return .None }
@@ -119,8 +124,30 @@ fn look(root: str) -> Fresh needs { std.sys.Fs } {
             else { "M" }
         all.push(Change { path: e.path.clone(), letter: letter.clone() })
     }
-    let tidy = settle(move all, repo, root)
+    let tidy = settle(drop_endings(move all, repo), repo, root)
     Fresh { changes: move tidy.changes, ..out }
+}
+
+/// Leaves out files that only have Windows' line breaks where `HEAD` has plain ones. Git for Windows
+/// changes those by itself (`core.autocrlf`), but the `git` package doesn't know that, so a file that
+/// was saved and put back would stay in the list.
+fn drop_endings(move all: Vec<Change>, repo: git.Repo) -> Vec<Change> needs { std.sys.Fs } {
+    if !WIN || all.is_empty() { return all }
+    let store: Option<git.object.Store> = try git.object.Store.open(repo)
+    let .Some(st) = store else { return all }
+    st.max_object_bytes = MOST_BYTES
+    let out: Vec<Change> = []
+    for c in all {
+        if c.letter == "M" {
+            let read: Option<Vec<u8>> = try std.sys.Fs.read("${slashed(repo.root)}/${c.path}")
+            if read is .Some(bytes) && (try std.bytes.validate_utf8(bytes)).is_ok() {
+                let text = std.text.from_utf8_lossy(bytes)
+                if text.contains("\r\n") && text_in(repo, mut st, c.path) == .Some(text.replace("\r\n", "\n")) { continue }
+            }
+        }
+        out.push(Change { path: c.path.clone(), letter: c.letter.clone() })
+    }
+    out
 }
 
 /// Sorts changes, drops the ones outside `root` and gives each file a single letter.
@@ -139,7 +166,8 @@ fn settle(move all: Vec<Change>, repo: git.Repo, root: str) -> Fresh {
 
 /// Whether a change on disk can alter the file list or Git's answer. Git rewrites plenty of its own
 /// files that can't.
-fn matters(path: str) -> bool {
+fn matters(found: str) -> bool {
+    let path = slashed(found)
     let at: u64 = std.text.find(path, "/.git/") ?? return true
     let inner = path[at + 6..path.len()]
     if inner.ends_with(".lock") { return false }
@@ -164,9 +192,9 @@ fn follow(root: str, host: u64, out: std.sync.Sink<Fresh>) needs { std.sys.Fs, s
         return
     }
     defer w.close()
-    let _ = w.attach(root)
+    let _ = w.attach(folder_at(root))
     // The Git folder is somewhere else when `root` is a subfolder or an extra worktree.
-    if repo_of(root) is .Some(repo) && !repo.git_dir.starts_with("$root/") {
+    if repo_of(root) is .Some(repo) && !slashed(repo.git_dir).starts_with("$root/") {
         let _ = w.attach(repo.git_dir)
         if repo.common_dir != repo.git_dir { let _ = w.attach(repo.common_dir) }
     }

@@ -94,8 +94,8 @@ test "the command line can name a file, a spot and a folder" {
 }
 
 test "a goto opens the file there, and lines past the end go to the last one" {
-    provide { std.sys.Host, std.os.Libc } {
-        with_named("x:7", "one\ntwo h\u{E9}llo\nthree\n") { path =>
+    provide { std.sys.Host, std.os.Libc, Win } {
+        with_named(if WIN { "x7" } else { "x:7" }, "one\ntwo h\u{E9}llo\nthree\n") { path =>
             let assert .Ok(a) = open_wanted(Wanted { goto: "$path:2:7" })
             assert a.files[0].sel.caret == 11
             let assert .Ok(b) = open_wanted(Wanted { goto: path.clone() })
@@ -113,10 +113,10 @@ test "a goto opens the file there, and lines past the end go to the last one" {
 }
 
 test "searching a folder finds lines, minds .gitignore and uses unsaved edits" {
-    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.os.Libc, Win, std.tasks.PoolTasks } {
         let temp = std.r#test.TempDir.with_prefix("bloodpanel")?
         defer std.r#test.TempDir.close_quiet(move temp)
-        let dir = std.sys.Fs.resolve(temp.path())?
+        let dir = slashed(std.sys.Fs.resolve(temp.path())?)
         std.sys.Fs.make_dir_all("$dir/sub")?
         std.sys.Fs.make_dir_all("$dir/.git")?
         std.sys.Fs.write_atomic("$dir/.gitignore", "skip\n")?
@@ -293,7 +293,7 @@ test "a file that can't be edited can't be replaced in, and a table goes to its 
 }
 
 test "Parquet files are searched in the file and in a folder" {
-    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.os.Libc, Win, std.tasks.PoolTasks } {
         with_named("x.parquet", std.enc.base64_decode_vec(TINY, .Standard)?) { path =>
             let assert .Ok(a) = open_any(path)
             finding(mut a.files[0], "USER")
@@ -427,7 +427,7 @@ priv fn searched(dir: str, word: str, with: str, how: How) -> App needs { std.sy
     a
 }
 
-priv fn saved_all(mut a: App) needs { std.sys.Fs, std.os.Libc } {
+priv fn saved_all(mut a: App) needs { std.sys.Fs, std.os.Libc, Win } {
     let _ = a.save_all(false)
     while a.saving is .Some(_) { let _ = a.save_more() }
 }
@@ -445,10 +445,10 @@ priv fn answered(mut a: App) needs { std.sys.Fs, std.os.Libc, std.tasks.Tasks } 
 }
 
 test "replacing in a folder leaves every file unsaved until it's saved, and can be undone" {
-    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.os.Libc, Win, std.tasks.PoolTasks } {
         let temp = std.r#test.TempDir.with_prefix("bloodpanel")?
         defer std.r#test.TempDir.close_quiet(move temp)
-        let dir = std.sys.Fs.resolve(temp.path())?
+        let dir = slashed(std.sys.Fs.resolve(temp.path())?)
         std.sys.Fs.write_atomic("$dir/a", "one(1) one(2)\r\nno\r\none(3)\r\n")?
         std.sys.Fs.write_atomic("$dir/b.csv", "x,y\none(4),one(5)\n")?
         std.sys.Fs.write_atomic("$dir/c", "one(6)\none(7)\n")?
@@ -503,10 +503,10 @@ test "replacing in a folder leaves every file unsaved until it's saved, and can 
 }
 
 test "folding, ticking whole files, and coming back to the same row" {
-    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.os.Libc, Win, std.tasks.PoolTasks } {
         let temp = std.r#test.TempDir.with_prefix("bloodpanel")?
         defer std.r#test.TempDir.close_quiet(move temp)
-        let dir = std.sys.Fs.resolve(temp.path())?
+        let dir = slashed(std.sys.Fs.resolve(temp.path())?)
         for name in ["a", "b"] { std.sys.Fs.write_atomic("$dir/$name", "x1\nx2\nx3\n")? }
         let a = searched(dir, "x\\d", "y", How { regex: true })
         let cmds = ui.Cmds.new<Msg>()
@@ -671,10 +671,10 @@ test "ticks last while the list of files is narrowed" {
 }
 
 test "saving many files goes a few at a time, and closing waits for it" {
-    provide { std.sys.Host, std.os.Libc } {
+    provide { std.sys.Host, std.os.Libc, Win } {
         let temp = std.r#test.TempDir.with_prefix("bloodpanel")?
         defer std.r#test.TempDir.close_quiet(move temp)
-        let dir = std.sys.Fs.resolve(temp.path())?
+        let dir = slashed(std.sys.Fs.resolve(temp.path())?)
         let a = App { root: dir.clone() }
         for i in 0..10 {
             std.sys.Fs.write_atomic("$dir/$i", "x")?

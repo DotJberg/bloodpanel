@@ -78,10 +78,10 @@ fn letters(found: Fresh, dir: str) -> str {
 }
 
 test "changes match Git, and committing clears them" {
-    provide { std.sys.Host, std.os.Libc } {
+    provide { std.sys.Host, std.os.Libc, Win } {
         let temp = std.r#test.TempDir.with_prefix("bloodpanel")?
         defer std.r#test.TempDir.close_quiet(move temp)
-        let dir = std.sys.Fs.resolve(temp.path())?
+        let dir = slashed(std.sys.Fs.resolve(temp.path())?)
         std.sys.Fs.make_dir_all("$dir/sub")?
         run_git(dir, ["init", "-q", "-b", "trunk"])?
         for name in ["edited", "deleted", "untracked_again", "same", "sub/deep"] { std.sys.Fs.write_atomic("$dir/$name", "one\ntwo\n")? }
@@ -116,13 +116,36 @@ test "changes match Git, and committing clears them" {
     }
 }
 
+/// The way Git for Windows is usually set up.
+@target(os: "windows")
+test "a file that only has other line breaks than Git's isn't a change" {
+    provide { std.sys.Host, std.os.Libc, Win } {
+        let temp = std.r#test.TempDir.with_prefix("bloodpanel")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let dir = slashed(std.sys.Fs.resolve(temp.path())?)
+        run_git(dir, ["init", "-q"])?
+        run_git(dir, ["config", "core.autocrlf", "true"])?
+        std.sys.Fs.make_dir_all("$dir/sub")?
+        for name in ["a", "sub/b"] { std.sys.Fs.write_atomic("$dir/$name", "one\r\ntwo\r\n")? }
+        run_git(dir, ["add", "."])?
+        run_git(dir, ["commit", "-qm", "first"])?
+        assert look(dir).changes.is_empty()
+        for name in ["a", "sub/b"] { std.sys.Fs.write_atomic("$dir/$name", "one\r\ntwo\r\nthree\r\n")? }
+        assert letters(look(dir), dir) == "M a\nM sub/b\n"
+        let assert .Ok(s) = open("$dir/a")
+        assert s.hunks == [Hunk { old: 2, old_n: 0, new: 2, new_n: 1 }]
+        for name in ["a", "sub/b"] { std.sys.Fs.write_atomic("$dir/$name", "one\r\ntwo\r\n")? }
+        assert look(dir).changes.is_empty() && look("$dir/sub").changes.is_empty()
+    }
+}
+
 /// Writes and hashes 65 MB a few times over, which takes most of the suite's time.
 @tag("slow")
 test "a large file in Git doesn't hide the other changes, and gets its own marks" {
-    provide { std.sys.Host, std.os.Libc } {
+    provide { std.sys.Host, std.os.Libc, Win } {
         let temp = std.r#test.TempDir.with_prefix("bloodpanel")?
         defer std.r#test.TempDir.close_quiet(move temp)
-        let dir = std.sys.Fs.resolve(temp.path())?
+        let dir = slashed(std.sys.Fs.resolve(temp.path())?)
         run_git(dir, ["init", "-q"])?
         // Just past the 64 MB where the `git` package stops.
         let line = "${std.text.repeat("x", 1_048_575)}\n"
@@ -143,10 +166,10 @@ test "a large file in Git doesn't hide the other changes, and gets its own marks
 }
 
 test "a deleted file shows its last version, and can't be saved back by accident" {
-    provide { std.sys.Host, std.os.Libc } {
+    provide { std.sys.Host, std.os.Libc, Win } {
         let temp = std.r#test.TempDir.with_prefix("bloodpanel")?
         defer std.r#test.TempDir.close_quiet(move temp)
-        let dir = std.sys.Fs.resolve(temp.path())?
+        let dir = slashed(std.sys.Fs.resolve(temp.path())?)
         run_git(dir, ["init", "-q"])?
         std.sys.Fs.write_atomic("$dir/gone", "old text\n")?
         run_git(dir, ["add", "."])?
@@ -173,10 +196,10 @@ fn names(a: App) -> str {
 }
 
 test "folders list first, unfold in place, and keep unsaved files in sight" {
-    provide { std.sys.Host, std.os.Libc } {
+    provide { std.sys.Host, std.os.Libc, Win } {
         let temp = std.r#test.TempDir.with_prefix("bloodpanel")?
         defer std.r#test.TempDir.close_quiet(move temp)
-        let dir = std.sys.Fs.resolve(temp.path())?
+        let dir = slashed(std.sys.Fs.resolve(temp.path())?)
         std.sys.Fs.make_dir_all("$dir/z/inner")?
         for name in ["b", "A", "z/c"] { std.sys.Fs.write_atomic("$dir/$name", name)? }
         let assert .Ok(a) = open_any(dir)
@@ -335,7 +358,7 @@ test "the keyboard moves through the file list, opens files and folds folders" {
 
 @target(os: "macos")
 test "the theme follows the Mac, or what was chosen, which is remembered" {
-    provide { std.sys.Host, std.os.Libc } {
+    provide { std.sys.Host, std.os.Libc, Win } {
         let temp = std.r#test.TempDir.with_prefix("bloodpanel")?
         defer std.r#test.TempDir.close_quiet(move temp)
         let home = temp.path()
@@ -371,10 +394,10 @@ test "dragging the edge of the file list resizes it" {
 }
 
 test "looking closely gives the same answer as Git's own status" {
-    provide { std.sys.Host, std.os.Libc } {
+    provide { std.sys.Host, std.os.Libc, Win } {
         let temp = std.r#test.TempDir.with_prefix("bloodpanel")?
         defer std.r#test.TempDir.close_quiet(move temp)
-        let dir = std.sys.Fs.resolve(temp.path())?
+        let dir = slashed(std.sys.Fs.resolve(temp.path())?)
         std.sys.Fs.make_dir_all("$dir/sub")?
         run_git(dir, ["init", "-q"])?
         for name in ["edited", "deleted", "untracked_again", "same", "sub/deep", "staged_edit"] { std.sys.Fs.write_atomic("$dir/$name", "one\ntwo\n")? }

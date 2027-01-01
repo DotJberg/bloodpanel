@@ -151,10 +151,10 @@ test "links lead to headings, files, lines and web pages" {
 }
 
 test "a link to another file can be followed back" {
-    provide { std.sys.Host, std.os.Libc, ui.WindowHost } {
+    provide { std.sys.Host, std.os.Libc, Win, ui.WindowHost } {
         let temp = std.r#test.TempDir.with_prefix("bloodpanel")?
         defer std.r#test.TempDir.close_quiet(move temp)
-        let dir = std.sys.Fs.resolve(temp.path())?
+        let dir = slashed(std.sys.Fs.resolve(temp.path())?)
         put("$dir/a.md", "[b](b.md#two) [no](gone.md)")
         put("$dir/b.md", "# One\n\n${std.text.repeat("text\n\n", 60)}\n# Two\n\n${std.text.repeat("text\n\n", 60)}")
         let assert .Ok(a) = open_any("$dir/a.md")

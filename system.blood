@@ -1,9 +1,62 @@
-/// What differs between the Mac and the rest: names and places of keys, fonts, settings, and the
-/// system's own dialogs. Everything outside this file says it the Mac's way.
+/// What differs between systems: names and places of keys, fonts, settings, paths, and the system's own
+/// dialogs. Everything outside this file says it the Mac's way.
 namespace bloodpanel
 
-/// Windows isn't tried yet, and gets what Linux has.
+/// What's neither of these is Linux. Windows has Linux's keys.
 pub const MAC: bool = std.os.target() is .MacOs
+pub const WIN: bool = std.os.target() is .Windows
+
+/// A path the way everything here writes it: with `/`, also on Windows, where the system takes both.
+/// Without the `\\\\?\\` in front of a long one, which Blood adds by itself where it's needed.
+pub fn slashed(path: str) -> str { if WIN { win_slashed(path) } else { path.clone() } }
+
+fn win_slashed(path: str) -> str {
+    let low = std.text.ascii_lower_str(path)
+    let short = if low.starts_with("\\\\?\\unc\\") { "//${path[8..path.len()]}" } else if low.starts_with("\\\\?\\") { path[4..path.len()].clone() } else { path.clone() }
+    short.replace("\\", "/")
+}
+
+/// A path the way people write it here. Only for showing one, and for the system's dialogs.
+pub fn native(path: str) -> str { if WIN { path.replace("/", "\\") } else { path.clone() } }
+
+/// Whether a path says where it starts, so it means the same everywhere.
+pub fn is_full(path: str) -> bool { std.path.is_abs_in(std.path.host_flavor(), path) }
+
+/// A folder as the system needs it. `C:` alone would be wherever someone last was on that drive.
+pub fn folder_at(path: str) -> str { if WIN && path.len() == 2 && path.ends_with(":") { "$path/" } else { path.clone() } }
+
+/// The full path of a file or a folder, with links followed. A whole drive is `C:`, so that `C:/a.txt`
+/// is in it the way `/a/b` is in `/a`.
+fn full_path(path: str) -> Option<str> needs { std.sys.Fs } {
+    let real: str = std.sys.Fs.resolve(folder_at(path)) ?? return .None
+    if !WIN { return .Some(real) }
+    let out = true_case(slashed(real))
+    .Some(if out.len() == 3 && out.ends_with(":/") { out[0..2].clone() } else { move out })
+}
+
+/// Names on Windows are the same in upper and lower case, so `A.TXT` and `a.txt` would be two tabs.
+/// This gives the name that's on disk.
+fn true_case(path: str) -> str needs { std.sys.Fs } {
+    let out = ""
+    // The computer and its shared folder, for a path that starts with two slashes, aren't in any list.
+    let skip: u64 = if path.starts_with("//") { 4 } else { 1 }
+    let parts = path.split("/")
+    for i in 0..parts.len() {
+        let name = parts[i].clone()
+        if i == 0 && name.ends_with(":") { name = std.text.upper(name) }
+        if i >= skip && name != "" {
+            let low = std.text.lower(name)
+            let read: Option<Vec<std.sys.DirEntry>> = try std.sys.Fs.list(folder_at(out))
+            let found: Option<str> = .None
+            // A folder can be set to tell them apart, and then the exact name comes first.
+            for e in read ?? [] { if e.name == name { found = .None; break }; if std.text.lower(e.name) == low { found = .Some(e.name.clone()) } }
+            if found is .Some(real) { name = real.clone() }
+        }
+        if i > 0 { out.push("/") }
+        out.push(name)
+    }
+    out
+}
 
 /// Changes `⇧⌘F` at the end of a label to what's printed on other keyboards: `Ctrl+Shift+F`.
 pub fn spell(label: str) -> str { if MAC { label.clone() } else { spelled(label) } }
@@ -43,12 +96,12 @@ pub fn ctrl_and(shift: bool) -> ui.Mods { ui.Mods { ctrl: MAC, cmd: !MAC, shift 
 /// How far the wheel goes. Shift makes it go sideways, which the Mac does by itself.
 pub fn wheel(dx: f32, dy: f32, shift: bool) -> (f32, f32) { if shift && !MAC && dx == 0.0 { (dy, 0.0) } else { (dx, dy) } }
 
-/// A font for Chinese, Japanese and Korean. The Mac finds one by itself.
+/// A font for Chinese, Japanese and Korean. The Mac and Windows find one by themselves.
 pub const FACE_WIDE: u8 = ui.FACE_USER + 1
 
 /// The font to draw `text` with, which is `face` unless that can't have all of it.
 pub fn face_for(text: str, face: u8) -> u8 {
-    if MAC { return face }
+    if MAC || WIN { return face }
     for i in 0..text.len() {
         // Nothing that starts with less than this is one of them.
         if text.byte(i) < 0xE1 || !text.is_char_boundary(i) { continue }
@@ -60,6 +113,8 @@ pub fn face_for(text: str, face: u8) -> u8 {
 
 /// Where the italics and the font for Chinese, Japanese and Korean are. Empty when there's none.
 fn font_files() -> [(u8, str); 2] needs { std.sys.Process } {
+    // Windows finds one for Chinese, Japanese and Korean by itself too.
+    if WIN { return [(FACE_SLANT, "SegoeUI-Italic"), (FACE_WIDE, "")] }
     // The Mac won't hand out the italics of its own font, and this is close to it.
     if MAC { return [(FACE_SLANT, "HelveticaNeue-Italic"), (FACE_WIDE, "")] }
     [(FACE_SLANT, font_file("sans-serif:italic")), (FACE_WIDE, font_file("sans-serif:charset=65e5"))]
@@ -77,12 +132,31 @@ fn said_by(program: str, args: [str]) -> Option<str> needs { std.sys.Process } {
 }
 
 /// The file with the settings, and the one that changes when the system's theme does. `config` and
-/// `desktop` are what Linux says about itself in `XDG_CONFIG_HOME` and `XDG_CURRENT_DESKTOP`.
+/// `desktop` are what Linux says about itself in `XDG_CONFIG_HOME` and `XDG_CURRENT_DESKTOP`. On Windows
+/// `config` is `APPDATA`, and the theme isn't in a file.
 fn places(home: str, config: str, desktop: str) -> (str, str) {
+    if WIN { return ("${if is_full(config) { slashed(config) } else { "$home/AppData/Roaming" }}/BloodPanel/settings.json", "") }
     if MAC { return ("$home/Library/Application Support/BloodPanel/settings.json", "$home/Library/Preferences/.GlobalPreferences.plist") }
     // A path that isn't a full one has to be ignored.
     let dir = if config.starts_with("/") { config.clone() } else { "$home/.config" }
     ("$dir/bloodpanel/settings.json", if desktop.contains("KDE") { "$dir/kdeglobals" } else { "$dir/dconf/user" })
+}
+
+/// The person's own folder, and where programs keep their settings when the system says so.
+fn homes() -> (str, str) needs { std.sys.Env } {
+    let (home, config) = if WIN { ("USERPROFILE", "APPDATA") } else { ("HOME", "XDG_CONFIG_HOME") }
+    (slashed(std.sys.Env.var_non_empty(home) ?? ""), std.sys.Env.var_non_empty(config) ?? "")
+}
+
+/// Whether Windows is set to light for apps. Nothing when it doesn't say. The main loop asks each time
+/// round, which takes no time at all.
+fn win_light() -> Option<bool> needs { Win } {
+    if !(std.os.target() is .Windows) { return .None }
+    let (key, name) = (std.sys.utf8_to_utf16_nul("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"), std.sys.utf8_to_utf16_nul("AppsUseLightTheme"))
+    let (kind, value, size) = (0u32, 0u32, 4u32)
+    // HKEY_CURRENT_USER, and only a number (RRF_RT_REG_DWORD).
+    let failed = Win.reg_value(0xFFFF_FFFF_8000_0001, key.view_of(), name.view_of(), 16, mut kind, mut value, mut size)
+    if failed == 0 { .Some(value != 0) } else { .None }
 }
 
 /// Whether the system is set to light. `file` is the second of `places`. Nothing when it doesn't say.
@@ -125,13 +199,20 @@ fn ask_for(folder: bool, from: str) -> Option<str> needs { std.sys.Process } {
 
 /// Opens a web address in the browser. The address is checked first, and never seen by a shell.
 fn browse(url: str) -> bool needs { ui.desktop.Host, std.sys.Process } {
-    if MAC { return (try ui.desktop.open_url(url)) is .Ok(_) }
+    if MAC || WIN { return (try ui.desktop.open_url(url)) is .Ok(_) }
     (try ui.desktop.validate_open_url(url)) is .Ok(_) && start("xdg-open", [url.clone()])
 }
 
 /// Starts a program that goes on when this one ends, and when the terminal closes. `heard` leaves its
 /// errors to the terminal, which is where BloodPanel says that Linux has no graphics driver or screen.
 fn start(program: str, args: [str], heard: bool = false) -> bool needs { std.sys.Process } {
+    if WIN {
+        let cmd = std.sys.command(program)
+        for arg in args { std.sys.arg(mut cmd, arg) }
+        let ran: Option<std.sys.IoChild> = try std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: false, reset_sigpipe: false, detached: true })
+        let .Some(child) = move ran else { return false }
+        return match move std.sys.IoChild.detach(move child) { .Ok(_) => true, .Err(e) => { let std.sys.IoDetachError { child: kept, error: _ } = move e; std.sys.IoChild.abort(move kept); false } }
+    }
     let cmd = std.sys.command("/bin/sh")
     // The shell leaves it running and ends straight away.
     for part in ["-c", "command -v \"$0\" >/dev/null || exit 1; trap '' HUP INT; \"$0\" \"$@\" </dev/null >/dev/null &", program.clone()] { std.sys.arg(mut cmd, part) }
@@ -147,13 +228,45 @@ pub extern service Libc {
     fn mallopt(what: i32, to: i32) -> i32 = "mallopt";
 }
 
+/// Windows' own calls. Only for use inside `if std.os.target() is .Windows`, written out, or the other
+/// systems' programs ask for them too.
+pub extern service Win {
+    fn attach_console(pid: u32) -> i32 = "AttachConsole";
+    fn std_handle(which: i32) -> u64 = "GetStdHandle";
+    fn replace_file(@ptr path: [u16], @ptr new: [u16], backup: u64, flags: u32, a: u64, b: u64) -> i32 = "ReplaceFileW";
+    fn reg_value(root: u64, @ptr key: [u16], @ptr name: [u16], flags: u32, mut kind: u32, mut value: u32, mut size: u32) -> i32 = "RegGetValueW";
+}
+
+/// On Windows this is a window program, so that no console opens with it. Started from a terminal, it
+/// has to ask for that one before it can say anything there.
+fn find_terminal() needs { Win } {
+    if !(std.os.target() is .Windows) { return }
+    // Somewhere else to write to, such as a file, comes before the terminal.
+    let err = Win.std_handle(-12)
+    if err == 0 || err == std.u64.MAX { let _ = Win.attach_console(std.u32.MAX) }
+}
+
+/// Puts the file `new` in the place of `path` in one step. Unlike a rename, Windows then keeps who may
+/// open it, whether it's hidden, when it was made, and what the browser noted about a download.
+fn swap_in(new: str, path: str) -> bool needs { Win } {
+    if !(std.os.target() is .Windows) { return false }
+    let (to, from) = (std.sys.utf8_to_utf16_nul(long_path(path)), std.sys.utf8_to_utf16_nul(long_path(new)))
+    Win.replace_file(to.view_of(), from.view_of(), 0, 0, 0, 0) != 0
+}
+
+/// Windows' own calls stop at 260 characters without this in front.
+fn long_path(path: str) -> str {
+    let back = path.replace("/", "\\")
+    if back.starts_with("\\\\?\\") { back } else if back.starts_with("\\\\") { "\\\\?\\UNC\\${back[2..back.len()]}" } else { "\\\\?\\$back" }
+}
+
 /// An edit copies the file, and Linux takes big blocks back after each one, so typing in a file of
 /// 83 MB took 53 ms instead of 10. This lets it keep them. Blood sets its own limit of 32 MB until
 /// there are threads, so call this just before the window opens.
 /// shortcut: up to 512 MB stays taken after a big file closes, call `std.mem.trim_heap` then if that matters
 pub fn keep_memory() needs { Libc } {
     // Written out instead of `MAC`, or the Mac's program asks for `mallopt` too, which it doesn't have.
-    if std.os.target() is .MacOs { return }
+    if !(std.os.target() is .Linux) { return }
     // M_MMAP_THRESHOLD and M_TRIM_THRESHOLD.
     for what in [-3i32, -1i32] { let _ = Libc.mallopt(what, 536870912) }
 }
@@ -161,12 +274,12 @@ pub fn keep_memory() needs { Libc } {
 /// GNOME gives a Wayland window no title bar, and `ui` can't draw or drag its own, so there would be
 /// no way to move or close it. Through X11, which GNOME also runs, it gets a normal one.
 fn choose_display() needs { std.sys.Env, Libc } {
-    if std.os.target() is .MacOs { return }
+    if !(std.os.target() is .Linux) { return }
     if !(std.sys.Env.var_non_empty("DISPLAY") is .Some(_)) { return }
     if (std.sys.Env.var_non_empty("XDG_CURRENT_DESKTOP") ?? "").contains("GNOME") { let _ = Libc.unsetenv(c"WAYLAND_DISPLAY") }
 }
 
-// The Mac's icons are its own (SF Symbols). `ui` has letters in their place on Linux, and a dot for
+// The Mac's icons are its own (SF Symbols). `ui` has letters in their place elsewhere, and a dot for
 // most of them, so these are drawn here instead.
 
 /// Lines through points on a 16 x 16 grid, with `|` between them. `o` is a circle around a point, and

@@ -109,7 +109,7 @@ pub fn draw(a: App, mut v: ui.View<Msg>) {
                 let room = v.width() - TITLE_EDGE * 2.0
                 while v.measure_text("$path$rest", font) > room { path = shorter(path) ?? break }
                 v.spacer("a", .Fixed(TITLE_EDGE), .Fixed(1.0))
-                v.text_box("name", "$path$rest", .Fill, .Hug, v.style(ui.Style { color: .Some(rgb(hue.soft)), font }))
+                v.text_box("name", "${native(path)}$rest", .Fill, .Hug, v.style(ui.Style { color: .Some(rgb(hue.soft)), font }))
                 v.spacer("b", .Fixed(TITLE_EDGE), .Fixed(1.0))
             } }
             v.row("body", ui.Box { h: .Fill }) { mut v =>
@@ -245,7 +245,7 @@ fn draw_path(mut v: ui.View<Msg>, hue: Hues, path: str, color: u32, dir_color: u
     let dir: str = std.path.parent(path) ?? ""
     draw_icon(mut v, hue, name)
     v.text("name", name, v.style(ui.Style { color: .Some(rgb(color)) }))
-    draw_line_of(mut v, "dir", if dir == "." { "" } else { move dir }, 11.5, dir_color)
+    draw_line_of(mut v, "dir", if dir == "." { "" } else { native(dir) }, 11.5, dir_color)
 }
 
 /// Text that's cut off where there's no more room. It's painted, because a text node would wrap onto

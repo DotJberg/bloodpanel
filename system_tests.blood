@@ -24,6 +24,35 @@ test "Ctrl moves by words, and Home and End reach both ends" {
     assert mac_key(.Left, ui.Mods {}) == (.Left, ui.Mods {})
 }
 
+@target(os: "windows")
+test "Windows' paths are written with slashes here, and shown with backslashes" {
+    for (path, want) in [("C:\\a\\b.txt", "C:/a/b.txt"), ("\\\\pc\\share\\a", "//pc/share/a"), ("\\\\?\\C:\\a", "C:/a"), ("\\\\?\\UNC\\pc\\share", "//pc/share"), ("a/b", "a/b")] { assert slashed(path) == want }
+    assert native("//pc/share/a") == "\\\\pc\\share\\a"
+    assert is_full("C:/a") && is_full("//pc/share/a") && !is_full("a/b") && !is_full("C:a")
+    assert long_path("C:/a") == "\\\\?\\C:\\a" && long_path("//pc/share/a") == "\\\\?\\UNC\\pc\\share\\a"
+    let assert .Some(w) = wanted(["C:\\work", "--goto", "C:\\work\\a.txt:12:5"])
+    assert w.path == "C:/work" && split_spot(w.goto) == ("C:/work/a.txt", .Some((12, 5)))
+    assert split_spot("C:/a.txt") == ("C:/a.txt", .None)
+    assert places("C:/h", "C:\\h\\Roaming", "").0 == "C:/h/Roaming/BloodPanel/settings.json"
+    assert places("C:/h", "", "").0 == "C:/h/AppData/Roaming/BloodPanel/settings.json"
+}
+
+/// Windows sends the person's login to any computer that it asks for a file.
+@target(os: "windows")
+test "a page can't make Windows ask another computer for a picture" {
+    let a = App { files: [Editor.open("C:/docs/a.md", "")] }
+    for address in ["/\\evil/share/a.png", "\\\\evil\\share\\a.png", "/%5Cevil/share/a.png", "%5C%5Cevil/share/a.png", "/%2Fevil/share/a.png", "x/../../..//evil/a.png"] {
+        for root in ["", "C:/docs"] {
+            a.root = root.clone()
+            assert (a.picture_from(address) ?? "").starts_with("C:/") && !(a.picture_from(address) ?? "").contains("//")
+        }
+    }
+    a.root = ""
+    assert a.picture_from("img/b.png") == .Some("C:/docs/img/b.png") && a.picture_from("/img/b.png") == .Some("C:/img/b.png")
+    a.files[0].path = "//nas/share/docs/a.md"
+    assert a.picture_from("../img/b.png") == .Some("//nas/share/img/b.png") && a.picture_from("../../../../evil/b.png") == .Some("//nas/share/evil/b.png")
+}
+
 @target(os: "linux")
 test "settings go where the system says, and a path that isn't a full one is ignored" {
     assert places("/h", "", "ubuntu:GNOME") == ("/h/.config/bloodpanel/settings.json", "/h/.config/dconf/user")
@@ -33,7 +62,7 @@ test "settings go where the system says, and a path that isn't a full one is ign
 
 @target(os: "linux")
 test "the theme follows KDE, or what was chosen, which is remembered" {
-    provide { std.sys.Host, std.os.Libc } {
+    provide { std.sys.Host, std.os.Libc, Win } {
         let temp = std.r#test.TempDir.with_prefix("bloodpanel")?
         defer std.r#test.TempDir.close_quiet(move temp)
         let dir = temp.path()
