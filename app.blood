@@ -18,6 +18,9 @@ pub struct Fresh { pub changes: Vec<Change>, pub branch: str, pub failed: bool =
 /// One row of the list beside the text. Numbers point into `App.files`, `App.changes` and `App.items`.
 pub enum Row { Heading(str), Unsaved(u64), Changed(u64), Item(u64) }
 
+/// Saving many files, a few at a time. Numbers point into `App.files`.
+pub struct Saving { pub files: Vec<u64> = [], pub at: u64 = 0, pub failed: Vec<str> = [], pub closing: bool = false }
+
 pub struct App {
     /// The open folder, or empty when only a file was opened.
     pub root: str = ""
@@ -46,6 +49,7 @@ pub struct App {
     pub marks: std.Map<str, str> = std.Map.new()
     pub todo: Option<Todo> = .None
     pub search: Search = Search {}
+    pub saving: Option<Saving> = .None
     /// The window's size and the width of a character, to know what shows before drawing it.
     pub w: f32 = 1000.0
     pub h: f32 = 720.0
@@ -196,6 +200,8 @@ fn App.main_id(a: App) -> ui.Id { if a.search.open { SEARCH() } else { EDITOR() 
 pub fn App.on(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     if a.search_on(msg, mut cmds) { return }
     match move msg {
+        // Ask about whatever is left once that's done.
+        .CloseAsked if a.saving is .Some(_) => if std.mem.take(mut a.saving) is .Some(job) { job.closing = true; a.saving = .Some(move job) }
         .CloseAsked => {
             for i in 0..a.files.len() { a.files[i].let_go = false }
             a.close_next(mut cmds)
@@ -205,6 +211,7 @@ pub fn App.on(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             a.files[a.at].bar = .None
             a.close_next(mut cmds)
         }
+        .FocusOn(id) => cmds.focus(id)
         .Focus => cmds.focus(if a.list && a.files.is_empty() { LIST() } else { EDITOR() })
         .Open { path, diff, geo } => {
             a.picked = "${if diff { "c" } else { "f" }}$path"

@@ -18,6 +18,10 @@ pub enum Bar {
 pub enum Todo {
     /// Show a file, with its changes when `diff` is set.
     Open { path: str, diff: bool, geo: Geo, to: Option<Goto> = .None }
+    /// Replace the ticked lines in the folder.
+    Swap
+    SaveAll(bool)
+    SaveMore
     /// Read the folders shown in the file list again.
     List
     Copy(str)
@@ -138,17 +142,32 @@ pub enum Msg {
     FindOpen
     FindClose
     FindEdit { change: ui.FieldChange, geo: Geo }
-    FindCase(Geo)
+    FindHow { how: How, geo: Geo }
     FindStep { back: bool, geo: Geo }
     /// Shows or hides the row for replacing.
     ReplaceOpen(Geo)
+    FocusOn(ui.Id)
     ReplaceEdit(ui.FieldChange)
     Replace { all: bool, geo: Geo }
     /// The box that searches the folder.
     SearchOpen(Scope)
     SearchClose
     SearchEdit(ui.FieldChange)
-    SearchCase
+    SearchHow(How)
+    /// Shows or hides the row for replacing in the folder.
+    SearchReplace
+    SearchWith(ui.FieldChange)
+    SearchOnly(ui.FieldChange)
+    /// Ticks or unticks a row, or all of them.
+    SearchTick(u64)
+    SearchTickAll
+    /// Replaces what's ticked, and takes it back.
+    SearchSwap
+    SearchUndo
+    /// Saves every file with unsaved edits, and then closes the window if set.
+    SaveAll(bool)
+    /// Saves the next few of those.
+    SaveMore
     SearchScope(Scope)
     SearchKey { key: ui.KeyIn, h: f32 }
     SearchPick { row: u64, geo: Geo }

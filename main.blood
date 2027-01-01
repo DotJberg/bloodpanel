@@ -99,6 +99,11 @@ fn run(move app: App) -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Clock, st
             while answers.try_recv() is .Ok(news) {
                 let _ = r.send(mut a, ui.app.MAIN, .Answer(news)) { mut a, move msg, mut cmds => a.on(move msg, mut cmds); a.perform(mut cmds, host) }
             }
+            if a.saving is .Some(_) {
+                let _ = r.send(mut a, ui.app.MAIN, .SaveMore) { mut a, move msg, mut cmds => a.on(move msg, mut cmds); a.perform(mut cmds, host) }
+                // So that the next round doesn't wait for a key or the mouse.
+                let _ = Waker.post_event(host, EV_WAKE, 0, 0, 0)
+            }
             if std.mem.take(mut a.search.ask) is .Some(ask) { let _ = asks.send(move ask) }
             if r.window(ui.app.MAIN) is .Some(info) {
                 if a.w != info.w || a.h != info.h || a.cw != cw {

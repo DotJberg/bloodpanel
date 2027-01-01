@@ -16,7 +16,7 @@ pub fn LIST() -> ui.Id { ui.key("root").child("list") }
 const EDGE_W: f32 = 6.0
 
 pub fn draw_list(a: App, mut v: ui.View<Msg>, geo: Geo, width: f32) {
-    let height = v.height()
+    let height = v.height() - HEADER_H
     let rows = a.rows()
     let look = v.style(ui.Style { bg: .Some(rgb(0x171518)), clip_children: true })
     let picked = if a.in_list { a.picked_row(rows) } else { rows.len() }
@@ -24,6 +24,11 @@ pub fn draw_list(a: App, mut v: ui.View<Msg>, geo: Geo, width: f32) {
         let first = std.num.min((a.list_top / ROW_H.to_f64()).to_u64(), rows.len() - 1)
         let end = std.num.min(first + (height / ROW_H).to_u64() + 2, rows.len())
         let top = (first.to_f64() * ROW_H.to_f64() - a.list_top).to_f32()
+        v.row("tools", ui.Box { h: .Fixed(HEADER_H), align: .Center, gap: 4.0, pad: ui.Insets.xy(6.0, 0.0) }) { mut v =>
+            let quiet = ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }
+            ui.kit.button(mut v, "search", "Search", quiet, .Dark, .SearchOpen(.Text))
+            ui.kit.button(mut v, "replace", "Replace", quiet, .Dark, .SearchReplace)
+        }
         v.list("rows", ui.Box { h: .Fill }, ui.ListAt { first, end, anchor: first, top, sticky: .None, count: rows.len() }) { mut v =>
             for i in first..end { draw_row(a, rows[i], i, i == picked, mut v, geo) }
         }
@@ -60,7 +65,7 @@ pub fn window_key(key: ui.KeyIn, mods: ui.Mods) -> bool {
     if key is .F { n: 3 } { return true }
     let .Char { ch } = key else { return false }
     if !mods.cmd { return false }
-    match ch { 'b' | 'f' | 'F' | 'g' | 'G' | 'p' => true, 'e' | 'E' => mods.shift, _ => false }
+    match ch { 'b' | 'f' | 'F' | 'g' | 'G' | 'p' => true, 'e' | 'E' | 'h' | 'H' => mods.shift, 's' => mods.opt, _ => false }
 }
 
 fn draw_row(a: App, row: Row, ix: u64, picked: bool, mut v: ui.View<Msg>, geo: Geo) {

@@ -20,7 +20,7 @@ test "find goes through the matches, wraps around and follows edits" {
     assert step_find(mut s, false) == (17, 20)
     assert step_find(mut s, false) == (0, 3)
     assert step_find(mut s, true) == (17, 20)
-    s.on(.FindCase(GEO), mut ui.Cmds.new<Msg>())
+    s.on(.FindHow { how: How { cased: true }, geo: GEO }, mut ui.Cmds.new<Msg>())
     assert s.find.hits == [(8, 11), (17, 20)]
     s.sel = ui.doc.Selection { anchor: 0, caret: 0 }
     typed(mut s, "one ")
@@ -128,11 +128,11 @@ test "searching a folder finds lines, minds .gitignore and uses unsaved edits" {
         assert files == [".gitignore", "a", "binary", "open", "sub/b"]
         let asks: std.sync.Channel<Ask> = std.sync.Channel.unbounded()
         defer std.sync.Channel.release(move asks)
-        let ask = Ask { id: 1, query: "needle", cased: false, scope: .All, fresh: true, edited: [("open", "a needle here")] }
+        let ask = Ask { id: 1, query: "needle", how: How {}, scope: .All, fresh: true, edited: [("open", "a needle here")] }
         let found = search_files(dir, files, ask, asks)
         let said = ""
         for p in found.spots {
-            assert std.text.lower(p.text[p.from..p.end]) == "needle"
+            assert std.text.lower(p.text[p.hits[0].0..p.hits[0].1]) == "needle"
             said.push("${p.path}:${p.line}:${p.col} ")
         }
         assert said == "a:1:5 a:2:0 open:0:2 sub/b:0:1000 "
@@ -179,15 +179,15 @@ test "every line with a match is listed once, where it really is" (seed: u64, mu
     let text = ""
     for _ in 0..random.pick(40) { text.push(parts[random.pick(parts.len())]) }
     let b = Buffer.new(text.clone(), "")
-    let needle = Needle.new("ab", false)
-    let found = spots_in("f", text, needle)
+    let needle = Needle.new("ab", How {})
+    let found = spots_in("f", text, needle, 100, mut false)
     let next: u64 = 0
     for line in 0..b.lines() {
         let whole = b.text()[b.starts[line]..b.line_end(line)]
         let .Some((at, _)) = needle.seek(whole, 0) else { continue }
         assert found[next].line == line
         assert found[next].col == std.text.char_count(whole[0..at])
-        assert std.text.lower(found[next].text[found[next].from..found[next].end]) == "ab"
+        assert std.text.lower(found[next].text[found[next].hits[0].0..found[next].hits[0].1]) == "ab"
         next += 1
     }
     assert next == found.len()
@@ -195,7 +195,7 @@ test "every line with a match is listed once, where it really is" (seed: u64, mu
 
 priv fn hits_of(text: str, word: str, cased: bool, json: bool) -> Vec<str> {
     let out: Vec<str> = []
-    for (from, end) in hits_in(text, if json { Needle.for_json(word, cased) } else { Needle.new(word, cased) }, 0) { out.push(text[from..end].clone()) }
+    for (from, end) in hits_in(text, if json { Needle.for_json(word, How { cased }) } else { Needle.new(word, How { cased }) }, 0, mut false) { out.push(text[from..end].clone()) }
     out
 }
 
@@ -236,7 +236,7 @@ test "matches are the same as comparing one character at a time" (seed: u64, mut
         }
         if k == word.len() { want.push((at, i)); at = i } else { at += std.text.decode_char(text, at).len }
     }
-    assert hits_in(text, Needle.new(word, cased), 0) == want
+    assert hits_in(text, Needle.new(word, How { cased }), 0, mut false) == want
 }
 
 fn replacing(mut s: Editor, word: str, with: str) {
@@ -313,12 +313,12 @@ test "Parquet files are searched in the file and in a folder" {
             assert a.files[0].find.hits.len() == 2
 
             let (dir, name) = (std.path.parent(path) ?? "", std.path.file_name(path) ?? "")
-            let found = search_files(dir, [name.clone()], Ask { id: 1, query: "X \"y\"", cased: false, scope: .All, fresh: true }, asks)
+            let found = search_files(dir, [name.clone()], Ask { id: 1, query: "X \"y\"", how: How {}, scope: .All, fresh: true }, asks)
             assert found.spots.len() == 1
             let p = found.spots[0]
             assert (p.line, p.col) == (3, 3)
             assert p.text.starts_with("messages: ")
-            assert p.text[p.from..p.end] == "x \\\"y\\\""
+            assert p.text[p.hits[0].0..p.hits[0].1] == "x \\\"y\\\""
         }?
     }
 }
@@ -333,4 +333,317 @@ test "in a table, every step goes to another cell" {
     }
     // It starts on a match.
     assert cells == [(0, 1), (2, 0), (0, 0), (2, 0), (0, 1)]
+}
+
+priv fn regex_hits(text: str, pattern: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for (from, end) in hits_in(text, Needle.new(pattern, How { regex: true }), 0, mut false) { out.push("$from:${text[from..end]}") }
+    out
+}
+
+test "a regex matches one line at a time" {
+    assert regex_hits("fn a()\r\n  fn b2()\n", "^\\s*fn \\w+") == ["0:fn a", "8:  fn b2"]
+    assert regex_hits("one;\r\ntwo;\nx;y", ";$") == ["3:;", "9:;"]
+    // Spaces don't reach into the next line, and neither does "anything but".
+    assert regex_hits("a \r\n b\n", "\\s+") == ["1: ", "4: "]
+    assert regex_hits("a\"b\nc\"d", "\"[^\"]*") == ["1:\"b", "5:\"d"]
+    assert regex_hits("a\n\nb", "^") == ["0:", "2:", "3:"]
+    assert regex_hits("baaac", "a*") == ["0:", "1:aaa", "5:"]
+    assert regex_hits("\u{C9}t\u{E9} x", "\u{E9}\\w\u{E9}") == ["0:\u{C9}t\u{E9}"]
+    assert regex_hits("ab", "") == []
+    let bad = Needle.new("(", How { regex: true })
+    assert bad.why != "" && hits_in("(", bad, 0, mut false) == []
+}
+
+test "regex matches are the same as looking at each line alone" (seed: u64, mut random: std.Tape) {
+    let parts: Vec<str> = ["a", "b", " ", "\n", "\r\n", "\u{E9}", "A"]
+    let patterns: Vec<str> = ["a+", "^a", "b$", "\\s", "a*", "[^b]+", "a.*?b", "\\b"]
+    let text = ""
+    for _ in 0..random.pick(40) { text.push(parts[random.pick(parts.len())]) }
+    let needle = Needle.new(patterns[random.pick(patterns.len())], How { regex: true })
+    let b = Buffer.new(text.clone(), "")
+    let want: Vec<(u64, u64)> = []
+    for line in 0..b.lines() {
+        for (from, end) in hits_in(b.text()[b.starts[line]..b.line_end(line)], needle, 0, mut false) { want.push((b.starts[line] + from, b.starts[line] + end)) }
+    }
+    assert hits_in(text, needle, 0, mut false) == want
+}
+
+test "a regex can find, step both ways and put groups back" {
+    let s = Editor.open("x.txt", "let a = 1;\nlet bb = 2;\n")
+    s.find.how = How { regex: true }
+    replacing(mut s, "let (\\w+) = (\\d)", "$$2: $$1")
+    assert s.find.hits == [(0, 9), (11, 21)]
+    s.on(.Replace { all: false, geo: GEO }, mut ui.Cmds.new<Msg>())
+    s.on(.Replace { all: false, geo: GEO }, mut ui.Cmds.new<Msg>())
+    assert s.buf.text() == "1: a;\nlet bb = 2;\n"
+    s.on(.Replace { all: true, geo: GEO }, mut ui.Cmds.new<Msg>())
+    assert s.buf.text() == "1: a;\n2: bb;\n"
+    // Matches with nothing in them still have a place to stand.
+    s.sel = ui.doc.Selection { anchor: 0, caret: 0 }
+    finding(mut s, "^")
+    assert step_find(mut s, false) == (6, 6)
+    assert step_find(mut s, false) == (13, 13)
+    assert step_find(mut s, true) == (6, 6)
+    assert step_find(mut s, true) == (0, 0)
+    s.find.with.set("// ")
+    s.on(.Replace { all: true, geo: GEO }, mut ui.Cmds.new<Msg>())
+    assert s.buf.text() == "// 1: a;\n// 2: bb;\n// "
+    // A plain search takes a dollar sign as it is.
+    s.find.how = How {}
+    replacing(mut s, "a", "$$5\\n")
+    s.on(.Replace { all: true, geo: GEO }, mut ui.Cmds.new<Msg>())
+    assert s.buf.text() == "// 1: $$5\\n;\n// 2: bb;\n// "
+}
+
+test "a dollar sign only means a group when there is one" {
+    let needle = Needle.new("(?<who>\\w+)=(\\d)", How { regex: true })
+    let all: Vec<(str, str)> = [
+        ("$$1_x", "ann_x"), ("$$2$$1", "4ann"), ("$$10", "ann0"), ("$$0$$&", "ann=4ann=4"), ("$$<who>!", "ann!"), ("$$<no>", "$$<no>")
+        ("$$5.00", "$$5.00"), ("$$HOME $${x}", "$$HOME $${x}"), ("$$$$1", "$$1"), ("$$", "$$"), ("\\", "\\"), ("\u{E9}$$1\u{E9}", "\u{E9}ann\u{E9}")
+    ]
+    for (with, want) in all { assert needle.swap("x ann=4 y", (2, 7), with, mut (1, 0)) == .Some(want.clone()) }
+}
+
+test "a line break in a replacement is the file's own" {
+    let s = Editor.open("x.txt", "a,b\r\nc,d")
+    s.find.how = How { regex: true }
+    replacing(mut s, ",", "\\n\\\\n\\t$$$$")
+    s.on(.Replace { all: true, geo: GEO }, mut ui.Cmds.new<Msg>())
+    assert s.buf.text() == "a\r\n\\n\t$$b\r\nc\r\n\\n\t$$d"
+}
+
+/// A folder that has been searched for `word`, with the row for replacing showing.
+priv fn searched(dir: str, word: str, with: str, how: How) -> App needs { std.sys.Fs, std.os.Libc, std.tasks.Tasks } {
+    let assert .Ok(a) = open_any(dir)
+    a.on(.SearchReplace, mut ui.Cmds.new<Msg>())
+    a.search.how = how
+    a.search.field.set(word)
+    a.search.with.set(with)
+    a.ask(true)
+    answered(mut a)
+    a
+}
+
+priv fn saved_all(mut a: App) needs { std.sys.Fs, std.os.Libc } {
+    let _ = a.save_all(false)
+    while a.saving is .Some(_) { let _ = a.save_more() }
+}
+
+priv fn answered(mut a: App) needs { std.sys.Fs, std.os.Libc, std.tasks.Tasks } {
+    let .Some(ask) = std.mem.take(mut a.search.ask) else { return }
+    let asks: std.sync.Channel<Ask> = std.sync.Channel.unbounded()
+    defer std.sync.Channel.release(move asks)
+    let files = files_under(a.root)
+    files.sort()
+    let found = search_files(a.root, files, ask, asks)
+    found.first = true
+    found.done = true
+    a.on(.Answer(move found), mut ui.Cmds.new<Msg>())
+}
+
+test "replacing in a folder leaves every file unsaved until it's saved, and can be undone" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+        let temp = std.r#test.TempDir.with_prefix("bloodpanel")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let dir = std.sys.Fs.resolve(temp.path())?
+        std.sys.Fs.write_atomic("$dir/a", "one(1) one(2)\r\nno\r\none(3)\r\n")?
+        std.sys.Fs.write_atomic("$dir/b.csv", "x,y\none(4),one(5)\n")?
+        std.sys.Fs.write_atomic("$dir/c", "one(6)\none(7)\n")?
+        std.sys.Fs.write_atomic("$dir/d", "one(8)")?
+        std.sys.Fs.write_atomic("$dir/e", [111u8, 110, 101, 40, 57, 41, 255])?
+        let a = searched(dir, "one\\((\\d)\\)", "two[$$1]", How { regex: true })
+        let cmds = ui.Cmds.new<Msg>()
+        assert a.search.spots.len() == 7 && a.search.ticked() == 7
+        // Two on one line count as one line.
+        assert a.search.spots[0].hits == [(0, 6), (7, 13)]
+        // Untick one line of `c`, and all of `d`. These are rows, with a heading for each file.
+        a.on(.SearchTick(6), mut cmds)
+        a.on(.SearchTick(8), mut cmds)
+        assert a.search.ticked() == 5
+        // `a` changes behind its back: one line moves away, and the other stays.
+        std.sys.Fs.write_atomic("$dir/a", "one(1) one(2)\r\nno\r\nnew\r\none(3)\r\n")?
+        a.on(.SearchSwap, mut cmds)
+        assert a.todo is .Some(.Swap)
+        a.todo = .None
+        a.swap_ticked()
+        let assert .Some(did) = a.search.did
+        assert did.count == 5 && a.search.names == ["a", "b.csv", "c"]
+        assert a.search.note != ""
+        let text = ""
+        for f in a.files { text.push(f.buf.text()); assert f.buf.dirty() }
+        assert text == "two[1] two[2]\r\nno\r\nnew\r\none(3)\r\nx,y\ntwo[4],two[5]\none(6)\ntwo[7]\n"
+        assert std.text.from_utf8_lossy(std.sys.Fs.read("$dir/c")?) == "one(6)\none(7)\n"
+        // An edit made afterwards is never undone.
+        assert a.unsaved() == 3
+        typed(mut a.files[2], "!")
+        a.on(.SearchUndo, mut cmds)
+        assert a.unsaved() == 1 && a.search.note != "" && a.search.did is .None
+        answered(mut a)
+        // What was unticked before still is, except the line that was just edited.
+        assert a.search.spots.len() - a.search.ticked() == 1
+        for _ in 0..2 { a.on(.SearchTickAll, mut cmds) }
+        a.on(.SearchSwap, mut cmds)
+        a.swap_ticked()
+        saved_all(mut a)
+        assert a.unsaved() == 0
+        assert std.text.from_utf8_lossy(std.sys.Fs.read("$dir/a")?) == "two[1] two[2]\r\nno\r\nnew\r\ntwo[3]\r\n"
+        assert std.text.from_utf8_lossy(std.sys.Fs.read("$dir/d")?) == "two[8]"
+        // Not text, so it's left alone.
+        assert std.sys.Fs.read("$dir/e")?.len() == 7
+        // A file that changed on disk since isn't overwritten.
+        typed(mut a.files[0], "mine")
+        std.sys.Fs.write_atomic("$dir/a", "theirs!")?
+        saved_all(mut a)
+        assert a.unsaved() == 1 && a.files[0].bar is .Changed && a.search.note != ""
+        assert std.text.from_utf8_lossy(std.sys.Fs.read("$dir/a")?) == "theirs!"
+    }
+}
+
+test "folding, ticking whole files, and coming back to the same row" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+        let temp = std.r#test.TempDir.with_prefix("bloodpanel")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let dir = std.sys.Fs.resolve(temp.path())?
+        for name in ["a", "b"] { std.sys.Fs.write_atomic("$dir/$name", "x1\nx2\nx3\n")? }
+        let a = searched(dir, "x\\d", "y", How { regex: true })
+        let cmds = ui.Cmds.new<Msg>()
+        assert a.search.rows().len() == 8 && a.search.picked == 0
+        a.on(.SearchTick(1), mut cmds)
+        // Some are ticked, so this unticks the rest, and the next one ticks them all.
+        a.on(.SearchTick(0), mut cmds)
+        assert a.search.ticked() == 3
+        a.on(.SearchTick(0), mut cmds)
+        assert a.search.ticked() == 6
+        a.on(.SearchTickAll, mut cmds)
+        a.on(.SearchSwap, mut cmds)
+        assert a.search.ticked() == 0 && a.todo is .None
+        a.on(.SearchPick { row: 0, geo: GEO }, mut cmds)
+        assert a.search.rows().len() == 5 && a.search.open
+        a.search.picked = 3
+        a.on(.SearchClose, mut cmds)
+        a.on(.SearchOpen(.Text), mut cmds)
+        answered(mut a)
+        assert a.search.picked == 3 && a.search.rows().len() == 5
+        // Nothing was ticked, and that stays so.
+        assert a.search.ticked() == 0
+        a.on(.SearchTickAll, mut cmds)
+        a.on(.SearchTick(2), mut cmds)
+        assert a.search.spots[3].off && a.search.ticked() == 5
+        // The same line further down, after an edit above it.
+        std.sys.Fs.write_atomic("$dir/b", "new\nx1\nx2\nx3\n")?
+        a.on(.SearchOpen(.Text), mut cmds)
+        answered(mut a)
+        assert a.search.spots[3].off && a.search.spots[3].line == 1 && a.search.ticked() == 5
+        // Another search starts over.
+        a.search.field.set("x[12]")
+        a.ask(false)
+        answered(mut a)
+        assert a.search.ticked() == 4
+    }
+}
+
+test "a regex can look ahead, behind and back at a group" {
+    assert regex_hits("ab ac\nab", "a(?=b)") == ["0:a", "6:a"]
+    assert regex_hits("$$5 \u{20AC}6 7", "(?<=\u{20AC})\\d") == ["6:6"]
+    assert regex_hits("the The cat cat", "\\b(\\w+) \\1\\b") == ["0:the The", "8:cat cat"]
+    assert regex_hits("a\r\nb\r\n", "(?=$)") == ["1:", "4:", "6:"]
+    assert Needle.new("a\\Kb", How { regex: true }).why != ""
+    let needle = Needle.new("(?<=<)(\\w+) (\\w+)(?=>)", How { regex: true })
+    let line = (1u64, 0u64)
+    assert needle.swap("x\n<one two>", (3, 10), "$$2 $$1 $$3", mut line) == .Some("two one $$3")
+    // Without what it looks at, there's no telling what the groups were.
+    assert needle.swap("one two", (0, 7), "$$1", mut (1, 0)) is .None
+}
+
+test "a regex that takes too long gives up, and says so" {
+    let needle = Needle.new("(a|aa)+\\1b", How { regex: true })
+    let gave_up = false
+    let text = "${std.text.repeat("a", 60)}\naab aaab\n"
+    let _ = hits_in(text, needle, 0, mut gave_up)
+    assert gave_up
+    let _ = hits_in("aab", needle, 0, mut gave_up)
+    assert !gave_up
+}
+
+test "a regex that asks for a line break goes over lines" {
+    assert regex_hits("a {\n\n}\nb {\r\n\r\n}", "\\{\n") == []
+    assert regex_hits("a\n\nb\r\n\r\nc", "\\n\\n") == ["1:\n\n", "4:\r\n\r\n"]
+    assert regex_hits("fn a\r\n}\r\nfn b\r\n}", "^fn (\\w)$\\n\\}") == ["0:fn a\r\n}", "9:fn b\r\n}"]
+    assert regex_hits("a\nb\na\nc", "a\\n(?=c)") == ["4:a\n"]
+    assert over_lines("a\\\\n") == ("a\\\\n", false)
+    assert over_lines("[^\\n]+\\n") == ("[^\\n]+(?:\\r?\\n)", true)
+    let s = Editor.open("x.txt", "one,\r\ntwo,\r\nend")
+    s.find.how = How { regex: true }
+    replacing(mut s, "(\\w+),\\n", "$$1;\\n\\n")
+    s.on(.Replace { all: true, geo: GEO }, mut ui.Cmds.new<Msg>())
+    assert s.buf.text() == "one;\r\n\r\ntwo;\r\n\r\nend"
+    // In a list of results, a match sits on the line it starts on.
+    let needle = Needle.new("b\\n *c", How { regex: true })
+    let found = spots_in("f", "a b b\n  c d b\nc", needle, 100, mut false)
+    assert found.len() == 2
+    assert found[0].line == 0 && found[0].text == "a b b\n  c d b" && found[0].hits == [(4, 9)]
+    assert found[1].line == 1 && found[1].hits == [(4, 7)]
+    let long = spots_in("f", "b\n${std.text.repeat(" ", 5000)}c", needle, 100, mut false)
+    assert long[0].cut && long[0].text.len() == 400 && long[0].hits == [(0, 400)]
+}
+
+test "files and folders to look in" {
+    let all: Vec<(str, str, bool)> = [
+        ("", "a/b.rs", true), ("*.rs", "a/b.rs", true), ("*.rs", "b.rsx", false), (".rs", "a/b.RS", true), ("src", "a/src/b", true), ("src/", "src/x/b", true)
+        ("src", "a/srcs/b", false), ("./src", "a/src/b", false), ("./src", "src/b", true), ("a/b", "x/a/b/c", true), ("!tests", "a/tests/b", false), ("!tests", "a/b", true)
+        ("*.rs, !tests", "tests/a.rs", false), ("*.rs, !tests", "a.rs", true), ("*.{js,ts}, *.md", "a.ts", true), ("*.{js,ts}, *.md", "a.md", true), (" , ", "a", true)
+        (".github", ".github/x.yml", true), ("src/*.rs", "src/a/b.rs", false), ("src/**/*.rs", "src/a/b.rs", true), ("! *.rs", "a.rs", false), ("*.{js", "a.js", false)
+    ]
+    let wrong: Vec<str> = []
+    for (only, path, want) in all {
+        if is_wanted(path, globs_in(only)) != want { wrong.push("$only: $path") }
+    }
+    assert wrong == []
+}
+
+fn x_in(path: str) -> Spot {
+    Spot { path: path.clone(), line: 0, col: 0, text: "x", hits: [(0, 1)] }
+}
+
+test "ticks last while the list of files is narrowed" {
+    let a = App { root: "/p" }
+    a.search.replace = true
+    a.search.scope = .Text
+    a.search.field.set("x")
+    a.ask(true)
+    a.on(.Answer(Answer { id: a.search.id, first: true, spots: [x_in("a"), x_in("b")], done: true }), mut ui.Cmds.new<Msg>())
+    a.search.spots[0].off = true
+    a.search.only.set("b")
+    a.ask(false)
+    assert a.search.ask is .Some(q) && q.only == "b"
+    a.on(.Answer(Answer { id: a.search.id, first: true, spots: [x_in("b")], done: true }), mut ui.Cmds.new<Msg>())
+    assert a.search.ticked() == 1
+    a.ask(false)
+    a.on(.Answer(Answer { id: a.search.id, first: true, spots: [x_in("a"), x_in("b")], done: true }), mut ui.Cmds.new<Msg>())
+    assert a.search.spots[0].off && !a.search.spots[1].off
+}
+
+test "saving many files goes a few at a time, and closing waits for it" {
+    provide { std.sys.Host, std.os.Libc } {
+        let temp = std.r#test.TempDir.with_prefix("bloodpanel")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let dir = std.sys.Fs.resolve(temp.path())?
+        let a = App { root: dir.clone() }
+        for i in 0..10 {
+            std.sys.Fs.write_atomic("$dir/$i", "x")?
+            let assert .Ok(s) = open("$dir/$i")
+            typed(mut s, "y")
+            a.files.push(move s)
+        }
+        assert !a.save_all(false) && a.unsaved() == 6
+        // Undone before its turn, so there's nothing to save.
+        chord(mut a.files[9], 'z', false)
+        a.on(.CloseAsked, mut ui.Cmds.new<Msg>())
+        assert a.files[4].bar is .None
+        assert !a.save_more() && a.save_more()
+        assert a.saving is .None && a.unsaved() == 0
+        assert std.text.from_utf8_lossy(std.sys.Fs.read("$dir/8")?) == "yx"
+        assert std.text.from_utf8_lossy(std.sys.Fs.read("$dir/9")?) == "x"
+    }
 }

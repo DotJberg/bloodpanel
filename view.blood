@@ -103,7 +103,7 @@ pub fn draw(a: App, mut v: ui.View<Msg>) {
                     .Table => draw_table(s, mut v, at)
                     .Record => if s.data.page.len() > 0 { draw_editor(s.data.page[0], mut v, at) }
                 }
-                if !(s.bar is .None) { draw_bar(s, mut v) } else if s.has_strip() { draw_strip(s, mut v, at.geo) }
+                if !(s.bar is .None) { draw_bar(s, a.unsaved(), mut v) } else if s.has_strip() { draw_strip(s, mut v, at.geo) }
             } else {
                 let words = v.style(ui.Style { color: .Some(rgb(0x918A85)), text_align: .Some(.Center) })
                 v.col("empty", ui.Box { h: .Fill, justify: .Center }) { mut v => v.text_box("note", a.note, .Fill, .Hug, words) }
@@ -114,6 +114,8 @@ pub fn draw(a: App, mut v: ui.View<Msg>) {
     v.key(.Char { ch: 'e' }, ui.Mods { cmd: true, shift: true }, .FocusList)
     v.key(.Char { ch: 'p' }, ui.Mods { cmd: true }, .SearchOpen(.All))
     v.key(.Char { ch: 'f' }, ui.Mods { cmd: true, shift: true }, .SearchOpen(.Text))
+    v.key(.Char { ch: 'h' }, ui.Mods { cmd: true, shift: true }, .SearchReplace)
+    v.key(.Char { ch: 's' }, ui.Mods { cmd: true, opt: true }, .SaveAll(false))
     v.key(.Char { ch: 'f' }, ui.Mods { cmd: true }, .FindOpen)
     v.key(.Char { ch: 'f' }, ui.Mods { cmd: true, opt: true }, .ReplaceOpen(at.geo))
     for back in [false, true] {
@@ -307,7 +309,7 @@ fn draw_selection(b: Buffer, sel: ui.doc.Selection, line: u64, mut v: ui.View<Ms
     let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x0 - left, y, x1 - x0, LINE_H), fill: rgb(0x4D4550) })
 }
 
-fn draw_bar(s: Editor, mut v: ui.View<Msg>) {
+fn draw_bar(s: Editor, unsaved: u64, mut v: ui.View<Msg>) {
     let look = v.style(ui.Style { bg: .Some(rgb(0x2A2224)), pad: ui.Insets.xy(PAD, 0.0) })
     let words = v.style(ui.Style { color: .Some(rgb(0xF4EFEA)) })
     let main = ui.kit.ButtonStyle { kind: .Primary, size: .Sm }
@@ -326,6 +328,7 @@ fn draw_bar(s: Editor, mut v: ui.View<Msg>) {
             .Closing => {
                 ui.kit.button(mut v, "cancel", "Cancel", other, .Dark, .Dismiss)
                 ui.kit.button(mut v, "discard", "Don't save", other, .Dark, .CloseAnyway)
+                if unsaved > 1 { ui.kit.button(mut v, "all", "Save all ${grouped(unsaved)}", other, .Dark, .SaveAll(true)) }
                 ui.kit.button(mut v, "save", "Save", main, .Dark, .SaveAndClose)
             }
             .Changed => {

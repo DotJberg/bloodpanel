@@ -208,7 +208,7 @@ test "folders list first, unfold in place, and keep unsaved files in sight" {
 
 test "clicking a change opens it" {
     let a = App { root: "/p", list: true, changes: [Change { path: "/p/x", letter: "M" }] }
-    feed_app(mut a, [.Down { x: 40.0, y: 36.0 }, .Up { x: 40.0, y: 36.0 }])
+    feed_app(mut a, [.Down { x: 40.0, y: 36.0 + HEADER_H }, .Up { x: 40.0, y: 36.0 + HEADER_H }])
     let assert .Some(.Open { path, diff, .. }) = a.todo
     assert path == "/p/x"
     assert diff

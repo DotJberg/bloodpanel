@@ -130,7 +130,7 @@ pub fn App.ready(mut a: App) needs { std.sys.Fs } {
     if std.mem.replace(mut a.files[a.at].find.send, false) {
         a.search.id += 1
         a.files[a.at].find.id = a.search.id
-        a.search.ask = .Some(Ask { id: a.search.id, query: a.files[a.at].find_word(), cased: a.files[a.at].find.cased, scope: .Text, fresh: false, file: a.files[a.at].path.clone() })
+        a.search.ask = .Some(Ask { id: a.search.id, query: a.files[a.at].find_word(), how: a.files[a.at].find.how, scope: .Text, fresh: false, file: a.files[a.at].path.clone() })
     }
     // Going back to text changes the layout, so look again.
     let geo = layout(a, a.w, a.h, a.cw).geo
@@ -363,11 +363,96 @@ fn Editor.check_disk(mut s: Editor) needs { std.sys.Fs } {
     }
 }
 
+/// Which of the `want` lines still match, and are still the way they were shown.
+fn still_there(text: str, needle: Needle, spots: [Spot], want: [u64]) -> Vec<u64> {
+    let k: u64 = 0
+    let lines: Vec<u64> = []
+    let found: Vec<Spot> = spots_in("", text, needle, std.u64.MAX, mut false)
+    for now in found {
+        while k < want.len && spots[want[k]].line < now.line { k += 1 }
+        if k < want.len && spots[want[k]].line == now.line && spots[want[k]].text == now.text { lines.push(now.line) }
+    }
+    lines
+}
+
+/// Replaces the ticked lines of every file in the results. The files are left open and unsaved.
+fn App.swap_ticked(mut a: App) needs { std.sys.Fs } {
+    let spots = std.mem.take(mut a.search.spots)
+    let needle = Needle.new(a.search.field.value, a.search.how)
+    let (did, changed, locked) = (Did {}, 0u64, 0u64)
+    let names: Vec<str> = []
+    let i: u64 = 0
+    while i < spots.len() {
+        let first = i
+        let want: Vec<u64> = []
+        while i < spots.len() && spots[i].path == spots[first].path { if !spots[i].off { want.push(i) }; i += 1 }
+        if want.is_empty() { continue }
+        let path = "${a.root}/${spots[first].path}"
+        let at: u64 = 0
+        while at < a.files.len() && a.files[at].path != path { at += 1 }
+        let new = at == a.files.len()
+        if new {
+            let read = load(path)
+            let .Ok(file) = move read else { changed += want.len(); continue }
+            let s = Editor.open(path, file.text)
+            s.locked = file.locked
+            s.stamp = file.stamp
+            a.files.push(move s)
+        } else { a.files[at].check_disk() }
+        if a.files[at].locked is .Some(_) { locked += 1; if new { a.files.truncate(at) }; continue }
+        let lines = still_there(a.files[at].buf.text(), needle, spots, want)
+        changed += want.len() - lines.len()
+        let count = a.files[at].swap_all(needle, a.search.with.value, .Some(lines))
+        if new && count == 0 { a.files.truncate(at); continue }
+        if new { a.files[at].find_data() }
+        if count == 0 { continue }
+        did.count += count
+        did.files.push((path, a.files[at].buf.rev()))
+        names.push(spots[first].path.clone())
+    }
+    a.search.note = ""
+    if changed > 0 { a.search.note = "${grouped(changed)} ${if changed == 1 { "line" } else { "lines" }} changed since the search, so those were left alone." }
+    if locked > 0 { a.search.note.push("${if changed > 0 { " " } else { "" }}${grouped(locked)} ${if locked == 1 { "file is" } else { "files are" }} read-only here.") }
+    a.search.names = move names
+    a.search.did = .Some(move did)
+    a.search.pick_first()
+}
+
+/// Starts saving every file with unsaved edits. Each one waits for the disk, which adds up, so
+/// `save_more` only does a few, and the main loop calls it again until `saving` is empty.
+fn App.save_all(mut a: App, closing: bool) -> bool needs { std.sys.Fs, std.os.Libc } {
+    let job = Saving { closing }
+    for i in 0..a.files.len() { if a.files[i].buf.dirty() && a.files[i].locked is .None { job.files.push(i) } }
+    a.saving = .Some(move job)
+    a.save_more()
+}
+
+/// Saves a few more files. True when that was the last of them and the window should close.
+fn App.save_more(mut a: App) -> bool needs { std.sys.Fs, std.os.Libc } {
+    let .Some(job) = std.mem.take(mut a.saving) else { return false }
+    for _ in 0..4 {
+        if job.at == job.files.len() { break }
+        let i = job.files[job.at]
+        job.at += 1
+        // Someone can have saved or undone it in the meantime.
+        if !a.files[i].buf.dirty() { continue }
+        a.files[i].save()
+        if a.files[i].buf.dirty() { job.failed.push(a.short(a.files[i].path)) }
+    }
+    if job.at < job.files.len() { a.saving = .Some(move job); return false }
+    let n = job.failed.len()
+    a.search.note = if n == 0 { "" } else { "Couldn't save ${job.failed[0]}${if n > 1 { " and ${grouped(n - 1)} more" } else { "" }}. Open ${if n == 1 { "it" } else { "them" }} from the list to see why." }
+    job.closing
+}
+
 /// Carries out whatever the last message asked for.
 pub fn App.perform(mut a: App, mut cmds: ui.Cmds<Msg>, host: u64) needs { ui.WindowHost, std.sys.Fs, std.os.Libc } {
     match std.mem.take(mut a.todo) {
         .Some(.Open { path, diff, geo, to }) => a.show(path, diff, geo, to)
         .Some(.List) => a.items = list_folder(a.root, 0, a.unfolded)
+        .Some(.Swap) => a.swap_ticked()
+        .Some(.SaveAll(closing)) => if a.save_all(closing) { a.close_next(mut cmds) }
+        .Some(.SaveMore) => if a.save_more() { a.close_next(mut cmds) }
         _ => ()
     }
     if a.at >= a.files.len() { return }
@@ -390,7 +475,7 @@ fn Editor.perform(mut s: Editor, host: u64) needs { ui.WindowHost, std.sys.Fs, s
         .CheckDisk => { s.check_disk(); s.check_head() }
         .Reload => s.reload()
         .KeepMine => { s.stamp = stamp_of(s.path); s.buf.mark_unsaved() }
-        .Open { .. } | .List => ()
+        .Open { .. } | .List | .Swap | .SaveAll(_) | .SaveMore => ()
     }
     s.compare()
 }

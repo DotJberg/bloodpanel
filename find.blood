@@ -8,15 +8,17 @@ priv const MOST_HITS: u64 = 1_000_000
 pub struct Find {
     pub open: bool = false
     pub field: ui.TextField = ui.TextField {}
-    pub cased: bool = false
+    pub how: How = How {}
     /// Where each match starts and ends, in order. For Parquet, its row and column.
     pub hits: Vec<(u64, u64)> = []
     /// The match last gone to.
     pub at: u64 = 0
     /// What `hits` was made from.
     made: Option<(u64, str)> = .None
+    /// Some lines were too complex for the regex.
+    pub gave_up: bool = false
     /// Finds what was typed in a cell or on a record's page.
-    pub needle: Needle = Needle { word: "", cased: false, json: false }
+    pub needle: Needle = Needle { word: "", how: How {}, json: false }
     /// Scroll to the match once its record has been laid out.
     pub land: bool = false
     /// The row for replacing is showing.
@@ -33,12 +35,16 @@ pub struct Find {
 }
 
 /// A spot to open a file at, counting from 0, with the text that was searched for to get there.
-pub struct Goto { pub line: u64, pub col: u64 = 0, pub word: str = "", pub cased: bool = false }
+pub struct Goto { pub line: u64, pub col: u64 = 0, pub word: str = "", pub how: How = How {} }
+
+/// How to read a search.
+@derive(Copy, Eq)
+pub struct How { pub cased: bool = false, pub regex: bool = false }
 
 /// Text to look for, ready to be looked for many times.
 pub struct Needle {
     word: str
-    cased: bool
+    how: How
     /// Characters can be written as \u00e9, the way JSON does.
     json: bool
     /// The part before the first character that isn't ASCII. `chars` is empty when that's all of it.
@@ -46,19 +52,43 @@ pub struct Needle {
     chars: Vec<u32> = []
     /// The bytes that a match can start with, when there's no `head`.
     leads: Vec<u8> = []
+    regex: Option<regex.Matcher> = .None
+    /// For a regex that looks ahead or behind, or back at a group, which the quick one can't do.
+    slow: Option<regex.PcreMatcher> = .None
+    /// The regex asks for a line break, so it sees the whole text instead of one line at a time.
+    pub whole: bool = false
+    /// What's wrong with the regex, if it can't be used.
+    pub why: str = ""
 }
 
 /// How characters compare when case doesn't matter: É is é, and Σ, σ and ς are all the same.
 fn folded(c: std.text.Char, cased: bool) -> u32 { if cased { c } else { std.text.fold_char(c) } }
 
 /// Takes a millisecond or so when the word starts with a letter like é, so keep it.
-pub fn Needle.new(word: str, cased: bool) -> Needle { needle_of(word, cased, false) }
+pub fn Needle.new(word: str, how: How) -> Needle { needle_of(word, how, false) }
 
-/// Also finds characters that JSON spells out.
-pub fn Needle.for_json(word: str, cased: bool) -> Needle { needle_of(word, cased, true) }
+/// Also finds characters that JSON spells out. A regex only sees what's in the file.
+pub fn Needle.for_json(word: str, how: How) -> Needle { needle_of(word, how, true) }
 
-priv fn needle_of(word: str, cased: bool, json: bool) -> Needle {
-    let n = Needle { word: word.clone(), cased, json }
+priv fn needle_of(word: str, how: How, json: bool) -> Needle {
+    let n = Needle { word: word.clone(), how, json }
+    let cased = how.cased
+    if how.regex {
+        if word == "" { return n }
+        let (pattern, whole) = over_lines(word)
+        n.whole = whole
+        let flags = "${if cased { "" } else { "i" }}${if whole { "mR" } else { "" }}"
+        let quick: Result<regex.Matcher, regex.Refused> = try regex.Matcher.compile(if flags == "" { pattern.clone() } else { "(?$flags)$pattern" }, regex.CompileOptions { budget: .Runtime })
+        let no = match move quick { .Ok(m) => { n.regex = .Some(move m); return n }, .Err(no) => no.why }
+        let other: Result<regex.PcreMatcher, regex.Refused> = try regex.compile_pcre_with(pattern, regex.PcreOptions { case_insensitive: !cased, multi_line: whole, crlf: whole })
+        match move other {
+            // It would say that a match starts somewhere else than it does.
+            .Ok(m) if m.has_reset_start() => n.why = "\\K isn't supported"
+            .Ok(m) => n.slow = .Some(move m)
+            .Err(why) => n.why = if regex.needs_pcre(pattern) { why.why } else { no }
+        }
+        return n
+    }
     let plain = std.bytes.find_non_ascii(word, 0, word.len())
     n.head = word[0..plain].clone()
     if plain == word.len() { return n }
@@ -83,13 +113,174 @@ priv fn needle_of(word: str, cased: bool, json: bool) -> Needle {
     n
 }
 
-/// The next match at or after byte `from`: where it starts and ends. In another case it can be
+/// Lets \n match a Windows line break too, and says whether there was one.
+fn over_lines(pattern: str) -> (str, bool) {
+    let (out, from, at, set, found) = ("", 0u64, 0u64, false, false)
+    while at < pattern.len() {
+        let c = pattern.byte(at)
+        if c == '[' { set = true } else if c == ']' { set = false }
+        if c != '\\' { at += 1; continue }
+        if at + 1 < pattern.len() && pattern.byte(at + 1) == 'n' {
+            found = true
+            if !set { out.push(pattern[from..at]); out.push("(?:\\r?\\n)"); from = at + 2 }
+        }
+        at += 2
+    }
+    out.push(pattern[std.num.min(from, pattern.len())..pattern.len()])
+    (out, found)
+}
+
+/// Visits every match at or after byte `from`, in order: where it starts and ends. `visit` says
+/// where to go on from, which is past the end of the text to stop. A regex sees one line at a time,
+/// unless it asks for a line break. False when some of the text was too complex for it.
+pub fn Needle.each(n: Needle, text: str, from: u64, visit: |u64, u64| -> u64) -> bool {
+    let at = from
+    if !n.how.regex {
+        while n.seek(text, at) is .Some((lo, hi)) { at = visit(lo, hi) }
+        return true
+    }
+    if (n.regex is .None && n.slow is .None) || from > text.len() { return true }
+    if n.regex is .Some(rx) && !n.whole {
+        let spans: buf<regex.Span> = std.buf.new<regex.Span>()
+        let scratch = rx.scratch()
+        let (start, _) = line_around(text, from)
+        while start <= text.len() {
+            let brk = std.bytes.find_byte(text, start, text.len(), '\n')
+            spans.clear()
+            rx.find_all_bytes_into_scratch(text[start..before_cr(text, start, brk)], mut scratch, mut spans)
+            for i in 0..spans.len() {
+                let sp = spans.get(i)
+                if start + sp.lo < at { continue }
+                at = visit(start + sp.lo, start + sp.hi)
+                if at > brk { break }
+            }
+            if at > text.len() { return true }
+            start = brk + 1
+        }
+        return true
+    }
+    let hard: u64 = 0
+    let fast = if n.regex is .Some(rx) { rx.scratch() } else { regex.Scratch.new() }
+    // At most one, for `slow`.
+    let slow: Vec<regex.PcreScratch> = []
+    if n.slow is .Some(rx) { slow.push(rx.scratch()) }
+    let start = if n.whole { 0 } else { line_around(text, from).0 }
+    loop {
+        let brk = if n.whole { text.len() } else { std.bytes.find_byte(text, start, text.len(), '\n') }
+        let hay = text[start..if n.whole { brk } else { before_cr(text, start, brk) }]
+        let k = at.saturating_sub(start)
+        let last: Option<u64> = .None
+        while k <= hay.len() {
+            let hit: Option<regex.Span> = if n.regex is .Some(rx) { rx.find_bytes_at_scratch(hay, k, mut fast) }
+                else if n.slow is .Some(rx) { rx.find_at_scratch(hay, k, mut slow[0]) } else { .None }
+            if slow.len() > 0 && slow[0].budget_exceeded() { hard += 1 }
+            let .Some(sp) = hit else { break }
+            let next = if sp.hi < hay.len() { sp.hi + std.text.decode_char(hay, sp.hi).len } else { sp.hi + 1 }
+            // Nothing at all, right after a match, isn't another one.
+            if sp.lo == sp.hi && last == .Some(sp.lo) { k = next; continue }
+            at = visit(start + sp.lo, start + sp.hi)
+            last = .Some(sp.hi)
+            k = std.num.max(at - start, if sp.lo == sp.hi { next } else { sp.hi })
+        }
+        // Each of those can take a tenth of a second, so don't go through a whole file of them.
+        if n.whole || at > text.len() || brk == text.len() || hard == 5 { return hard == 0 }
+        start = brk + 1
+    }
+}
+
+/// Whether there's a match anywhere in some text.
+pub fn Needle.finds(n: Needle, text: str) -> bool {
+    let found = false
+    let _ = n.each(text, 0) { _, _ => found = true; text.len() + 1 }
+    found
+}
+
+/// The end of a line that stops at byte `brk`, without the first half of a Windows line break.
+fn before_cr(text: str, start: u64, brk: u64) -> u64 { if brk > start && brk < text.len() && text.byte(brk - 1) == '\r' { brk - 1 } else { brk } }
+
+/// Where the line that byte `at` is on starts and ends.
+fn line_around(text: str, at: u64) -> (u64, u64) {
+    let start = at
+    while start > 0 && text.byte(start - 1) != '\n' { start -= 1 }
+    (start, before_cr(text, start, std.bytes.find_byte(text, at, text.len(), '\n')))
+}
+
+/// What to put in place of a match. After a regex, $1 stands for its first group, $<name> for a
+/// named one, $0 or $& for the whole match, and \n and \t for a line break and a tab. Like in VS
+/// Code, a dollar sign that doesn't stand for a group is just a dollar sign, so `$5` and `$HOME` come
+/// out as they are. Nothing when `text` doesn't hold the whole match. `line` remembers the line
+/// between calls, and starts as (1, 0).
+pub fn Needle.swap(n: Needle, text: str, hit: (u64, u64), with: str, mut line: (u64, u64)) -> Option<str> {
+    if !n.how.regex { return .Some(with.clone()) }
+    if n.whole { line = (0, text.len()) } else if hit.0 < line.0 || hit.1 > line.1 { line = line_around(text, hit.0) }
+    let hay = text[line.0..line.1]
+    let span = regex.Span { lo: hit.0 - line.0, hi: hit.1 - line.0 }
+    let groups: Vec<Option<regex.Span>> = [.Some(span)]
+    let names: Vec<str> = []
+    if with.contains("$$") {
+        if n.regex is .Some(rx) {
+            for name in rx.capture_names() { names.push(name.clone()) }
+            let .Some(caps) = rx.captures_bytes_span_scratch(hay, span, mut rx.scratch()) else { return .None }
+            groups.clear()
+            for i in 0..caps.len() { groups.push(caps.get(i)) }
+        } else if n.slow is .Some(rx) {
+            for name in rx.capture_names() { names.push(name.clone()) }
+            let .Some(caps) = rx.captures_at(hay, span.lo) else { return .None }
+            if caps[0] is .Some(all) && all.lo == span.lo && all.hi == span.hi { groups = move caps } else { return .None }
+        }
+    }
+    .Some(filled_in(with, hay, groups, names))
+}
+
+fn filled_in(with: str, hay: str, groups: [Option<regex.Span>], names: [str]) -> str {
+    let (out, at) = ("", 0u64)
+    while at < with.len() {
+        let c = with.byte(at)
+        let next = if at + 1 < with.len() { with.byte(at + 1) } else { 0u8 }
+        if c == '\\' && (next == 'n' || next == 't' || next == '\\') {
+            out.push(if next == 'n' { "\n" } else if next == 't' { "\t" } else { "\\" })
+            at += 2
+            continue
+        }
+        if c != '$' {
+            let end = at + 1
+            while end < with.len() && with.byte(end) != '\\' && with.byte(end) != '$' { end += 1 }
+            out.push(with[at..end])
+            at = end
+            continue
+        }
+        at += 1
+        if next == '$' { out.push("$$"); at += 1; continue }
+        let group: Option<u64> = .None
+        let end = at
+        if next == '&' { group = .Some(0); end += 1 }
+        // Two digits if there are that many groups.
+        let n: u64 = 0
+        while end < with.len() && end < at + 2 && with.byte(end) >= '0' && with.byte(end) <= '9' {
+            n = n * 10 + (with.byte(end) - '0').to_u64()
+            if n >= groups.len { break }
+            group = .Some(n)
+            end += 1
+            if n == 0 { break }
+        }
+        if next == '<' {
+            let close = std.bytes.find_byte(with, at, with.len(), '>')
+            if close < with.len() { for i in 0..names.len { if names[i] != "" && names[i] == with[at + 1..close] { group = .Some(i + 1); end = close + 1 } } }
+        }
+        let .Some(g) = group else { out.push("$$"); continue }
+        if g < groups.len && groups[g] is .Some(sp) { out.push(hay[sp.lo..sp.hi]) }
+        at = end
+    }
+    out
+}
+
+/// The next match at or after byte `from`, for anything but a regex. In another case it can be
 /// longer or shorter than what was asked for.
 pub fn Needle.seek(n: Needle, text: str, from: u64) -> Option<(u64, u64)> {
-    if n.word == "" { return .None }
+    if n.word == "" || from > text.len() { return .None }
     let at = from
     loop {
-        let hit: Option<u64> = if n.head == "" { n.seek_lead(text, at) } else if n.cased { try std.text.find_from(text, n.head, at) } else { try std.text.find_fold_from(text, n.head, at) }
+        let hit: Option<u64> = if n.head == "" { n.seek_lead(text, at) } else if n.how.cased { try std.text.find_from(text, n.head, at) } else { try std.text.find_fold_from(text, n.head, at) }
         let .Some(start) = hit else { return .None }
         if n.chars.is_empty() { return .Some((start, start + n.head.len())) }
         if n.ends(text, start) is .Some(end) { return .Some((start, end)) }
@@ -115,12 +306,12 @@ fn Needle.ends(n: Needle, text: str, start: u64) -> Option<u64> {
     for want in n.chars {
         if at >= text.len() { return .None }
         if n.json && text.byte(at) == '\\' && escaped_char(text, at) is .Some((c, next)) {
-            if folded(c, n.cased) != want { return .None }
+            if folded(c, n.how.cased) != want { return .None }
             at = next
             continue
         }
         let d = std.text.decode_char(text, at)
-        if folded(d.c, n.cased) != want { return .None }
+        if folded(d.c, n.how.cased) != want { return .None }
         at += d.len
     }
     .Some(at)
@@ -152,13 +343,10 @@ fn escaped_char(text: str, at: u64) -> Option<(std.text.Char, u64)> {
     .Some((std.text.Char(0x10000 + (n - 0xD800) * 1024 + (low - 0xDC00)), at + 12))
 }
 
-fn hits_in(text: str, needle: Needle, from: u64) -> Vec<(u64, u64)> {
+/// Every match. `gave_up` is set when some of the text was too complex.
+fn hits_in(text: str, needle: Needle, from: u64, mut gave_up: bool) -> Vec<(u64, u64)> {
     let out: Vec<(u64, u64)> = []
-    let at = from
-    while out.len() < MOST_HITS && needle.seek(text, at) is .Some(hit) {
-        at = hit.1
-        out.push(hit)
-    }
+    gave_up = !needle.each(text, from) { lo, hi => out.push((lo, hi)); if out.len() < MOST_HITS { hi } else { std.u64.MAX } }
     out
 }
 
@@ -172,10 +360,16 @@ pub fn first_hit(hits: [(u64, u64)], at: u64) -> u64 {
     lo
 }
 
+/// The match that starts at byte `at`, or else the next one. A regex can match nothing at all, as in `^`.
+fn hit_at(hits: [(u64, u64)], at: u64) -> u64 {
+    let i = first_hit(hits, at)
+    if i > 0 && hits[i - 1] == (at, at) { i - 1 } else { i }
+}
+
 /// What to look for in the text, which can spell it differently than a table or a record does.
 fn Editor.find_word(s: Editor) -> str {
     let word = s.find.field.value
-    if s.data.view == .Text { return word.clone() }
+    if s.data.view == .Text || s.find.how.regex { return word.clone() }
     if s.data.source is .Delimited(_) { return word.replace("\"", "\"\"") }
     json_word(word)
 }
@@ -192,21 +386,23 @@ pub fn Editor.find_all(mut s: Editor) {
     if !s.find.open { return }
     if s.data.view != .Text { s.index() }
     let word = s.find_word()
-    let made = (s.buf.rev(), "${s.find.cased}${s.data.view == .Text}$word")
+    let made = (s.buf.rev(), "${s.find.how.cased}${s.find.how.regex}${s.data.view == .Text}$word")
     if s.find.made == .Some(made.clone()) { return }
-    if s.find.needle.word != s.find.field.value || s.find.needle.cased != s.find.cased { s.find.needle = Needle.new(s.find.field.value, s.find.cased) }
+    if s.find.needle.word != s.find.field.value || s.find.needle.how != s.find.how { s.find.needle = Needle.new(s.find.field.value, s.find.how) }
     if s.data.source is .Parquet(_) {
         s.find.hits.clear()
         s.find.made = .Some(move made)
-        s.find.busy = word != ""
-        s.find.send = true
+        s.find.busy = word != "" && s.find.needle.why == ""
+        s.find.send = s.find.busy
         return
     }
     // Column names aren't part of any row.
     let from = if s.data.view == .Text { 0 } else if s.data.rows.is_empty() { s.buf.len() } else { s.data.rows[0].0 }
-    s.find.hits = if s.data.view == .Text { hits_in(s.buf.text(), s.find.needle, from) }
-        else if s.data.is_table() { hits_in(s.buf.text(), Needle.new(word, s.find.cased), from) }
-        else { hits_in(s.buf.text(), Needle.for_json(word, s.find.cased), from) }
+    let gave_up = false
+    s.find.hits = if s.data.view == .Text || s.find.how.regex { hits_in(s.buf.text(), s.find.needle, from, mut gave_up) }
+        else if s.data.is_table() { hits_in(s.buf.text(), Needle.new(word, s.find.how), from, mut gave_up) }
+        else { hits_in(s.buf.text(), Needle.for_json(word, s.find.how), from, mut gave_up) }
+    s.find.gave_up = gave_up
     s.find.made = .Some(move made)
 }
 
@@ -219,7 +415,7 @@ pub fn Editor.has_hits(s: Editor) -> bool {
 fn Editor.find_here(s: Editor) -> (u64, bool) {
     let hits = s.find.hits
     if s.data.view == .Text {
-        let i = first_hit(hits, s.sel.start())
+        let i = if s.sel.is_empty() { hit_at(hits, s.sel.caret) } else { first_hit(hits, s.sel.start()) }
         return (i, i < hits.len() && hits[i] == (s.sel.start(), s.sel.end()))
     }
     if s.data.count == 0 { return (0, false) }
@@ -319,11 +515,13 @@ fn Editor.replace_one(mut s: Editor, geo: Geo) {
     s.find_all()
     let (i, on) = s.find_here()
     if !on { s.find_step(false, geo); return }
+    if s.locked is .Some(why) { s.bar = .Note(why.clone()); return }
     let (from, end) = s.find.hits[i]
-    let with = s.find.with.value.clone()
+    let put = s.find.needle.swap(s.buf.text(), (from, end), s.find.with.value, mut (1, 0))
+    let .Some(new) = put else { return }
+    let with = new.replace("\n", s.buf.eol)
     s.buf.end_step()
     s.edit(ui.doc.Selection { anchor: from, caret: end }, with, .Other)
-    if s.locked is .Some(_) { return }
     s.move_to(from + with.len(), false)
     s.find_all()
     // What was just put in doesn't count, even if it matches.
@@ -335,45 +533,62 @@ fn Editor.replace_one(mut s: Editor, geo: Geo) {
 
 /// Replaces every match as one undo step, and stays where it is.
 fn Editor.replace_all(mut s: Editor, geo: Geo) {
+    s.find_all()
     if s.locked is .Some(why) { s.bar = .Note(why.clone()); return }
-    let needle = Needle.new(s.find.field.value, s.find.cased)
-    let with = s.find.with.value.clone()
-    let (out, count, at) = ("", 0u64, 0u64)
+    let count = s.swap_all(s.find.needle, s.find.with.value, .None)
+    if count == 0 { return }
+    s.find.did = .Some((s.buf.rev(), count))
+    s.clamp(geo)
+}
+
+/// Replaces every match, or only those on some `lines`, as one undo step. Returns how many.
+pub fn Editor.swap_all(mut s: Editor, needle: Needle, with: str, lines: Option<Vec<u64>>) -> u64 {
+    let (out, count, at, next) = ("", 0u64, 0u64, 0u64)
     let first: Option<u64> = .None
     // `caret` moves along with the text around it.
     let (caret, here) = (s.sel.caret, s.sel.caret)
-    while needle.seek(s.buf.text(), at) is .Some((from, end)) {
-        if first is .None { first = .Some(from) } else { out.push(s.buf.text()[at..from]) }
-        out.push(with)
-        if end <= here { caret = caret + with.len() - (end - from) } else if from < here { caret = caret - (here - from) }
+    let near = (1u64, 0u64)
+    let (eol, text) = (s.buf.eol.clone(), s.buf.text())
+    let _ = needle.each(text, 0) { from, end =>
+        if lines is .Some(only) {
+            let line = s.buf.line_of(from)
+            while next < only.len() && only[next] < line { next += 1 }
+            if next == only.len() { return text.len() + 1 }
+            if only[next] != line { return end }
+        }
+        let .Some(new) = needle.swap(text, (from, end), with, mut near) else { return end }
+        let put = new.replace("\n", eol)
+        if first is .None { first = .Some(from) } else { out.push(text[at..from]) }
+        out.push(put)
+        if end <= here { caret = caret + put.len() - (end - from) } else if from < here { caret = caret - (here - from) }
         at = end
         count += 1
+        end
     }
-    let .Some(start) = first else { return }
+    let .Some(start) = first else { return 0 }
     // Undo forgets an edit bigger than this, and this one shouldn't be impossible to take back.
     if at - start + out.len() > HISTORY_BYTES {
         s.bar = .Note("That's too much text to replace in one go, because it couldn't be undone.")
-        return
+        return 0
     }
     s.on_old = false
     s.buf.end_step()
     s.edit(ui.doc.Selection { anchor: start, caret: at }, out, .Other)
     s.move_to(caret, false)
     s.goal = .None
-    s.find.did = .Some((s.buf.rev(), count))
-    s.clamp(geo)
+    count
 }
 
 /// Marks the matches in the record on screen, and scrolls to the one just gone to.
 pub fn Editor.find_in_page(mut s: Editor, geo: Geo) {
     if s.data.view != .Record || s.data.page.is_empty() { return }
     let word = if s.find.open { s.find.needle.word.clone() } else { "" }
-    let made: Option<(u64, str)> = .Some((s.data.page[0].buf.rev(), "${s.find.cased}$word"))
+    let made: Option<(u64, str)> = .Some((s.data.page[0].buf.rev(), "${s.find.how.cased}${s.find.how.regex}$word"))
     if s.data.page[0].find.made != made {
         s.data.page[0].find.made = move made
         let all = ui.doc.Selection { anchor: 0, caret: s.data.page[0].buf.len() }
         // A match can go on past a line break that isn't in the value.
-        let hits = if word == "" { [] } else { hits_in(s.data.page[0].taken(all), s.find.needle, 0) }
+        let hits = if word == "" { [] } else { hits_in(s.data.page[0].taken(all), s.find.needle, 0, mut false) }
         let (next, added) = (0u64, 0u64)
         for i in 0..hits.len() {
             let soft = s.data.page[0].soft
@@ -404,7 +619,7 @@ pub fn Editor.goto(mut s: Editor, to: Goto, geo: Geo) {
         if to.word != "" {
             s.data.col = to.col
             s.find.field.set(to.word)
-            s.find.cased = to.cased
+            s.find.how = to.how
             s.find.open = true
             s.find.want = true
         }
@@ -421,11 +636,11 @@ pub fn Editor.goto(mut s: Editor, to: Goto, geo: Geo) {
     }
     if to.word != "" {
         s.find.field.set(to.word)
-        s.find.cased = to.cased
+        s.find.how = to.how
         s.find.open = true
         for _ in 0..2 {
             s.find_all()
-            let i = first_hit(s.find.hits, at)
+            let i = hit_at(s.find.hits, at)
             if i < s.find.hits.len() && s.find.hits[i].0 == at { s.show_hit(i, geo); return }
             // Not something a table or a record shows, such as a column's name.
             s.show_as(.Text, geo)
@@ -456,7 +671,7 @@ pub fn Editor.find_on(mut s: Editor, msg: Msg, mut cmds: ui.Cmds<Msg>) -> bool {
             let _ = s.find.field.apply_change(change)
             if s.find.field.value != before { s.find_again(geo) }
         }
-        .FindCase(geo) => { s.find.cased = !s.find.cased; s.find_again(geo); cmds.focus(FIND()) }
+        .FindHow { how, geo } => { s.find.how = how; s.find_again(geo); cmds.focus(FIND()) }
         .FindStep { back, geo } => {
             if s.find.field.value == "" { s.find.open = true; cmds.focus(FIND()); return true }
             s.find.open = true
@@ -519,6 +734,8 @@ pub fn draw_find(s: Editor, mut v: ui.View<Msg>, geo: Geo) {
     let say = if s.find.field.value == "" { "" }
         else if did is .Some(count) { "Replaced ${grouped(count)}" }
         else if n == 0 && s.find.busy { "Searching\u{2026}" }
+        else if s.find.needle.why != "" { "Regex: ${s.find.needle.why}" }
+        else if s.find.gave_up { "$many, and some lines were too complex" }
         else if n == 0 { "No matches" }
         else if on { "${grouped(i + 1)} of $many" }
         else { "$many ${if n == 1 { "match" } else { "matches" }}" }
@@ -530,10 +747,12 @@ pub fn draw_find(s: Editor, mut v: ui.View<Msg>, geo: Geo) {
         v.on_key(.Down, ui.Mods {}, .FindStep { back: false, geo })
         v.on_key(.Up, ui.Mods {}, .FindStep { back: true, geo })
         v.on_key(.Escape, ui.Mods {}, .FindClose)
+        if s.find_h() > FIND_H { v.on_key(.Tab, ui.Mods {}, .FocusOn(REPLACE())) }
+        how_keys(mut v, s.find.how) { how => .FindHow { how, geo } }
         v.text("say", say, words)
         ui.kit.button(mut v, "back", "Previous", small, .Dark, .FindStep { back: true, geo })
         ui.kit.button(mut v, "next", "Next", small, .Dark, .FindStep { back: false, geo })
-        ui.kit.button(mut v, "case", "Match case", ui.kit.ButtonStyle { kind: if s.find.cased { .Secondary } else { .Ghost }, size: .Sm }, .Dark, .FindCase(geo))
+        draw_how(mut v, s.find.how) { how => .FindHow { how, geo } }
         if s.locked is .None { ui.kit.button(mut v, "replace", "Replace", ui.kit.ButtonStyle { kind: if s.find_h() > FIND_H { .Secondary } else { .Ghost }, size: .Sm }, .Dark, .ReplaceOpen(geo)) }
         ui.kit.button(mut v, "close", "Close", small, .Dark, .FindClose)
     }
@@ -546,6 +765,20 @@ pub fn draw_find(s: Editor, mut v: ui.View<Msg>, geo: Geo) {
         ui.kit.button(mut v, "one", "Replace", ui.kit.ButtonStyle { size: .Sm }, .Dark, .Replace { all: false, geo })
         ui.kit.button(mut v, "all", "Replace all", ui.kit.ButtonStyle { size: .Sm }, .Dark, .Replace { all: true, geo })
     }
+}
+
+/// The switches for how to read a search.
+pub fn draw_how(mut v: ui.View<Msg>, how: How, send: |How| -> Msg) {
+    for (key, label, on, to) in hows(how) { ui.kit.button(mut v, key, label, ui.kit.ButtonStyle { kind: if on { .Secondary } else { .Ghost }, size: .Sm }, .Dark, send(to)) }
+}
+
+/// Their shortcuts, Cmd+Option+C and Cmd+Option+R, for the box that was just drawn.
+pub fn how_keys(mut v: ui.View<Msg>, how: How, send: |How| -> Msg) {
+    for (key, _, _, to) in hows(how) { v.on_key(.Char { ch: key.byte(0).to_u32() }, ui.Mods { cmd: true, opt: true }, send(to)) }
+}
+
+fn hows(how: How) -> [(str, str, bool, How); 2] {
+    [("case", "Match case", how.cased, How { cased: !how.cased, regex: how.regex }), ("regex", "Regex", how.regex, How { cased: how.cased, regex: !how.regex })]
 }
 
 /// A box to type a search in, as wide as there's room for. Keys can be added to it afterwards.

@@ -5,6 +5,8 @@ namespace bloodpanel
 /// The most lines worth listing, for one file and altogether.
 pub const FILE_SPOTS: u64 = 200
 priv const ALL_SPOTS: u64 = 5000
+/// The same, for one file or altogether, when they're about to be replaced.
+priv const SWAP_SPOTS: u64 = 20_000
 priv const NAMES: u64 = 200
 /// Files searched between looks at whether the question has changed.
 priv const BATCH: u64 = 512
@@ -14,7 +16,7 @@ priv const LEAD: u64 = 40
 
 /// Answers questions for as long as the window is open.
 fn seek(root: str, host: u64, asks: std.sync.Channel<Ask>, out: std.sync.Sink<Answer>) needs { std.sys.Fs, std.os.Libc, std.tasks.Tasks, Waker } {
-    let files: Vec<str> = []
+    let every: Vec<str> = []
     let matcher = fuzzy.Matcher.new(.Insensitive)
     loop {
         let got: Option<Ask> = try asks.recv()
@@ -30,8 +32,11 @@ fn seek(root: str, host: u64, asks: std.sync.Channel<Ask>, out: std.sync.Sink<An
             continue
         }
         if root == "" { continue }
-        if ask.fresh || files.is_empty() { files = files_under(root) }
+        if ask.fresh || every.is_empty() { every = files_under(root) }
         if ask.query.trim() == "" { continue }
+        let globs = globs_in(ask.only)
+        let files: Vec<str> = []
+        for path in every { if is_wanted(path, globs) { files.push(path.clone()) } }
         let names: Vec<str> = []
         let (wanted, _) = name_query(ask.query)
         if ask.scope != .Text { for r in matcher.rank_lines(wanted, files, NAMES, .Fuzzy) { names.push(files[r.index].clone()) } }
@@ -39,7 +44,8 @@ fn seek(root: str, host: u64, asks: std.sync.Channel<Ask>, out: std.sync.Sink<An
         if !send(out, host, Answer { id: ask.id, first: true, names: move names, done: !text }) { return }
         if !text { continue }
         let (at, count) = (0u64, 0u64)
-        while at < files.len() && count < ALL_SPOTS && asks.len() == 0 {
+        let most = if ask.replace { SWAP_SPOTS } else { ALL_SPOTS }
+        while at < files.len() && count < most && asks.len() == 0 {
             let end = std.num.min(at + BATCH, files.len())
             // Parquet takes longer, so show what's in the other files first.
             let parquet = has_parquet_name(files[at])
@@ -47,8 +53,8 @@ fn seek(root: str, host: u64, asks: std.sync.Channel<Ask>, out: std.sync.Sink<An
             let part = search_files(root, files[at..end], ask, asks)
             count += part.spots.len()
             at = end
-            part.more = count >= ALL_SPOTS
-            part.spots.truncate(part.spots.len() - count.saturating_sub(ALL_SPOTS))
+            part.more = count >= most
+            part.spots.truncate(part.spots.len() - count.saturating_sub(most))
             part.done = part.more || at == files.len()
             if (part.done || part.spots.len() > 0 || part.skipped > 0) && !send(out, host, move part) { return }
         }
@@ -79,33 +85,36 @@ pub fn has_parquet_name(path: str) -> bool { std.text.ascii_lower_str(path).ends
 
 /// Searches some files at once on a few threads. Matches come back in the order of `files`.
 pub fn search_files(root: str, files: [str], ask: Ask, asks: std.sync.Channel<Ask>) -> Answer needs { std.sys.Fs, std.os.Libc, std.tasks.Tasks } {
-    let (plain, json) = (Needle.new(ask.query, ask.cased), Needle.for_json(ask.query, ask.cased))
+    let (plain, json) = (Needle.new(ask.query, ask.how), Needle.for_json(ask.query, ask.how))
     let next: std.sync.Atomic<u64> = std.sync.Atomic.new(0)
     // Past 8 they mostly wait for each other.
     let parts = std.tasks.run_workers(std.num.min(std.os.cpu_count(), 8)) { _ =>
-        let (found, skipped): (Vec<(u64, Vec<Spot>)>, u64) = ([], 0)
+        let (found, skipped, gave_up): (Vec<(u64, Vec<Spot>)>, u64, bool) = ([], 0, false)
         loop {
             let i = next.fetch_add(1, .Relaxed)
-            if i >= files.len { break }
+            // Nobody is waiting for this once there's a newer question.
+            if i >= files.len || asks.len() > 0 { break }
             if has_parquet_name(files[i]) {
+                // Those can't be edited.
+                if ask.replace { continue }
                 let spots = spots_in_parquet(root, files[i], ask, asks)
                 if spots.len() > 0 { found.push((i, move spots)) }
                 continue
             }
             match text_of(root, files[i], ask) {
                 .Ok(.Some(text)) => {
-                    let spots = spots_in(files[i], text, if has_json_name(files[i]) { json } else { plain })
+                    let spots = spots_in(files[i], text, if has_json_name(files[i]) && !ask.replace { json } else { plain }, if ask.replace { SWAP_SPOTS } else { FILE_SPOTS }, mut gave_up)
                     if spots.len() > 0 { found.push((i, move spots)) }
                 }
                 .Ok(.None) => ()
                 .Err(_) => skipped += 1
             }
         }
-        (move found, skipped)
+        (move found, skipped, gave_up)
     }
     let out = Answer { id: ask.id }
     let all: Vec<(u64, Vec<Spot>)> = []
-    for (found, skipped) in move parts { all.append_move(found); out.skipped += skipped }
+    for (found, skipped, gave_up) in move parts { all.append_move(found); out.skipped += skipped; out.gave_up = out.gave_up || gave_up }
     all.sort_by_key { found => found.0 }
     for (_, spots) in move all { out.spots.append_move(spots) }
     out
@@ -123,33 +132,76 @@ fn text_of(root: str, path: str, ask: Ask) -> Result<Option<str>, ()> needs { st
     .Ok(if diff.is_binary(bytes) { .None } else { .Some(bytes.into_str_lossy()) })
 }
 
-/// The lines of a file that match.
-fn spots_in(path: str, text: str, needle: Needle) -> Vec<Spot> {
+/// The lines of a file that match, at most `most`. A match that goes on for more lines is on its first one.
+pub fn spots_in(path: str, text: str, needle: Needle, most: u64, mut gave_up: bool) -> Vec<Spot> {
     let out: Vec<Spot> = []
-    let (at, line, start) = (0u64, 0u64, 0u64)
-    while out.len() < FILE_SPOTS && needle.seek(text, at) is .Some((hit, last)) {
+    // The line that was last reached, and how much of it is shown.
+    let (line, start, stop, from, to, shift) = (0u64, 0u64, 0u64, 0u64, 0u64, 0u64)
+    let fine = needle.each(text, 0) { hit, last =>
+        if out.len() > 0 && hit <= stop {
+            // Another one on the same line. The rest of a long line isn't shown.
+            if last > to { return if needle.whole { last } else { stop + 1 } }
+            out[out.len() - 1].hits.push((hit - from + shift, last - from + shift))
+            return last
+        }
+        if out.len() == most { return std.u64.MAX }
         loop {
             let brk = std.bytes.find_byte(text, start, hit, '\n')
             if brk == hit { break }
             line += 1
             start = brk + 1
         }
-        let end = std.bytes.find_byte(text, last, text.len(), '\n')
-        let stop = if end > hit && text.byte(end - 1) == '\r' { end - 1 } else { end }
-        let from = start
+        stop = before_cr(text, start, std.bytes.find_byte(text, hit, text.len(), '\n'))
+        from = start
         while from < hit && (text.byte(from) == ' ' || text.byte(from) == '\t') { from += 1 }
         let long = hit - from > SNIPPET / 2
         if long { from = text.floor_char_boundary(hit - LEAD) }
-        let to = text.floor_char_boundary(std.num.min(std.num.max(from + SNIPPET, last), std.num.max(stop, last)))
+        let end = before_cr(text, start, std.bytes.find_byte(text, last, text.len(), '\n'))
+        to = text.floor_char_boundary(std.num.min(from + SNIPPET, std.num.max(end, last)))
         let col: u64 = 0
         for i in start..hit { if text.byte(i) & 0xC0 != 0x80 { col += 1 } }
         let lead = if long { "\u{2026}" } else { "" }
-        let shift = lead.len()
-        out.push(Spot { path: path.clone(), line, col, text: "$lead${text[from..to]}", from: hit - from + shift, end: last - from + shift })
-        // One result for each line.
-        at = end
+        shift = lead.len()
+        out.push(Spot { path: path.clone(), line, col, text: "$lead${text[from..to]}", hits: [(hit - from + shift, std.num.min(last, to) - from + shift)], cut: last > to })
+        last
+    }
+    if !fine { gave_up = true }
+    out
+}
+
+/// Files and folders to search, as someone typed them: `src, *.json, !tests`. A name counts at any
+/// depth, and one that starts with `./` from the top. `.rs` means `*.rs`, and `!` leaves something out.
+pub fn globs_in(text: str) -> Vec<walk.Glob> {
+    let out: Vec<walk.Glob> = []
+    let (from, depth) = (0u64, 0u64)
+    for at in 0..text.len() + 1 {
+        let c = if at < text.len() { text.byte(at) } else { ',' }
+        if c == '{' { depth += 1 } else if c == '}' { depth = depth.saturating_sub(1) }
+        // The commas in `*.{js,ts}` belong to it.
+        if c != ',' || (depth > 0 && at < text.len()) { continue }
+        let part = text[from..at].trim()
+        from = at + 1
+        let no = part.starts_with("!")
+        let name = part[if no { 1 } else { 0 }..part.len()].trim()
+        if name == "" || name == "./" || name == "/" { continue }
+        let glob = if name.starts_with("./") { name[1..name.len()].clone() }
+            else if name.starts_with(".") && !name.contains("/") { "*$name" }
+            else if name.starts_with("/") || !name[0..name.len() - 1].contains("/") { name.clone() }
+            else { "**/$name" }
+        out.push(walk.Glob.parse_case_insensitive("${if no { "!" } else { "" }}$glob"))
     }
     out
+}
+
+/// Whether a file, or a folder it's in, is one of those.
+pub fn is_wanted(path: str, globs: [walk.Glob]) -> bool {
+    let (any, yes) = (false, false)
+    for g in globs {
+        let hit = g.matches(path, .File)
+        for at in 0..path.len() { if !hit && path.byte(at) == '/' { hit = g.matches(path[0..at], .Dir) } }
+        if g.negated { if hit { return false } } else { any = true; yes = yes || hit }
+    }
+    yes || !any
 }
 
 fn has_json_name(path: str) -> bool {
@@ -178,13 +230,18 @@ fn each_row(path: str, asks: std.sync.Channel<Ask>, row: |u64, [str], [str]| -> 
 
 /// Finds every match in one Parquet file, and sends them as they turn up. False once nobody is listening.
 fn seek_cells(ask: Ask, asks: std.sync.Channel<Ask>, tell: |move Answer| -> bool) -> bool needs { std.sys.Fs } {
-    let needle = Needle.for_json(ask.query, ask.cased)
+    let needle = Needle.for_json(ask.query, ask.how)
     let cells: Vec<(u64, u64)> = []
     let (count, sent, heard) = (0u64, 0u64, true)
     each_row(ask.file, asks) { i, _, row =>
         for col in 0..row.len {
-            let at: u64 = 0
-            while count < MOST_HITS && needle.seek(row[col], at) is .Some((_, end)) { cells.push((i, col)); at = end; count += 1 }
+            let plain = cell_text(row[col], ask.how)
+            let _ = needle.each(plain ?? row[col], 0) { _, end =>
+                if count == MOST_HITS { return std.u64.MAX }
+                cells.push((i, col))
+                count += 1
+                end
+            }
         }
         // The first matches right away, and then a few thousand rows at a time.
         if cells.len() > 0 && (sent == 0 || i >= sent + 4000) {
@@ -196,16 +253,22 @@ fn seek_cells(ask: Ask, asks: std.sync.Channel<Ask>, tell: |move Answer| -> bool
     heard && tell(Answer { id: ask.id, in_file: true, cells: std.mem.take(mut cells), done: true })
 }
 
+/// A regex looks at the text itself, not at how JSON spells it.
+fn cell_text(json: str, how: How) -> Option<str> { if how.regex { .Some(plain_of(json)) } else { .None } }
+
 /// The rows of a Parquet file that match, with the first column that does.
 fn spots_in_parquet(root: str, path: str, ask: Ask, asks: std.sync.Channel<Ask>) -> Vec<Spot> needs { std.sys.Fs } {
-    let needle = Needle.for_json(json_word(ask.query), ask.cased)
+    let needle = Needle.for_json(if ask.how.regex { ask.query.clone() } else { json_word(ask.query) }, ask.how)
     let out: Vec<Spot> = []
     each_row("$root/$path", asks) { i, names, row =>
         for col in 0..row.len {
-            let found = spots_in(path, row[col], needle)
+            let plain = cell_text(row[col], ask.how)
+            let found = spots_in(path, plain ?? row[col], needle, 1, mut false)
             if found.is_empty() { continue }
             let lead = "${names[col]}: "
-            out.push(Spot { path: path.clone(), line: i, col, text: "$lead${found[0].text}", from: lead.len() + found[0].from, end: lead.len() + found[0].end })
+            let hits: Vec<(u64, u64)> = []
+            for (from, end) in found[0].hits { hits.push((from + lead.len(), end + lead.len())) }
+            out.push(Spot { path: path.clone(), line: i, col, text: "$lead${found[0].text}", hits: move hits, cut: found[0].cut })
             break
         }
         out.len() < FILE_SPOTS

@@ -18,7 +18,7 @@ pub fn main() -> u8 {
             let t = std.time.Timer.start()
             let files = bloodpanel.files_under(args[0])
             let listed = t.elapsed_ns()
-            let ask = bloodpanel.Ask { id: 0, query: args[1].clone(), cased: false, scope: .Text, fresh: true, edited: [] }
+            let ask = bloodpanel.Ask { id: 0, query: args[1].clone(), how: bloodpanel.How { regex: args[1].contains("\\") }, scope: .Text, fresh: true, edited: [] }
             let asks: std.sync.Channel<bloodpanel.Ask> = std.sync.Channel.unbounded()
             defer std.sync.Channel.release(move asks)
             let found = bloodpanel.search_files(args[0], files, ask, asks)

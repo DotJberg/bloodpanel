@@ -57,7 +57,7 @@ pub fn draw_table(s: Editor, mut v: ui.View<Msg>, at: Layout) {
                         let (x, w) = (edges[col] - left, edges[col + 1] - edges[col])
                         if row == d.row && col == d.col { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y, w, ROW_H), fill: rgb(0x55303A) }) }
                         if d.cell(row, col) is .Some(cell) {
-                            if s.has_hits() && s.find.needle.seek(cell.text, 0) is .Some(_) {
+                            if s.has_hits() && s.find.needle.finds(cell.text) {
                                 let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y + 1.0, w - 1.0, ROW_H - 2.0), fill: rgb(if row == d.row && col == d.col { HIT_HERE } else { HIT }) })
                             }
                             let (_, right) = d.wants[col]
