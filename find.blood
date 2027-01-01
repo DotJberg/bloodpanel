@@ -809,7 +809,7 @@ pub fn draw_query(mut v: ui.View<Msg>, hue: Hues, label: str, field: ui.TextFiel
     let words = if field.value == "" { hue.quiet } else { hue.text }
     let box = v.style(ui.Style {
         pad: ui.Insets.xy(10.0, 6.0), radius: 6.0, focus_for: v.scope_id().child("query")
-        bg: .Some(rgb(hue.page)), color: .Some(rgb(words)), border_w: 1.0, border: .Some(rgb(hue.edge))
+        bg: .Some(rgb(hue.page)), color: .Some(rgb(words)), border_w: 1.0, border: .Some(rgb(hue.outline))
     })
     v.text_field("query", label, field, ui.FieldSpec { h: .Fixed(30.0), style: box }, send)
 }

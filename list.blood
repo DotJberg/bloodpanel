@@ -29,7 +29,7 @@ fn draw_link(mut v: ui.View<Msg>, hue: Hues, key: str, label: str, symbol: str, 
     let fill = !(hint is .None)
     let look = v.style(ui.Style {
         bg: .Some(if fill { rgb(hue.page) } else { ui.Color.clear() }), hover_bg: .Some(rgb(hue.hover)), radius: 6.0
-        border_w: if fill { 1.0 } else { 0.0 }, border: .Some(rgb(hue.edge)), clip_children: true
+        border_w: if fill { 1.0 } else { 0.0 }, border: .Some(rgb(hue.outline)), clip_children: true
     })
     v.row(key, ui.Box { w: if fill { .Fill } else { .Hug }, h: .Fixed(if fill { 28.0 } else { BUTTON_H }), align: .Center, gap: 6.0, pad: ui.Insets.xy(8.0, 0.0), style: look }) { mut v =>
         v.on_click(move msg)

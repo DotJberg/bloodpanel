@@ -19,7 +19,8 @@ fn draw_start(a: App, mut v: ui.View<Msg>, hue: Hues, geo: Geo) {
         }
         if a.note != "" { v.text("note", a.note, v.style(ui.Style { color: .Some(rgb(hue.warn)) })) }
         if a.recent.is_empty() { return }
-        v.col("recent", ui.Box { w: .Fixed(std.num.min(START_W, geo.w - 48.0)), gap: 2.0 }) { mut v =>
+        let wide = std.num.min(START_W, geo.w - 48.0)
+        v.col("recent", ui.Box { w: .Fixed(wide), gap: 2.0 }) { mut v =>
             v.row("head", ui.Box { h: .Fixed(ROW_H), pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
                 v.text("text", "Recent", v.style(ui.Style { color: .Some(rgb(hue.quiet)), font: ui.Font.sized(11.0, ui.FACE_SEMIBOLD) }))
             }
@@ -27,12 +28,17 @@ fn draw_start(a: App, mut v: ui.View<Msg>, hue: Hues, geo: Geo) {
                 let folder = a.recent[i].ends_with("/")
                 let path = if folder { a.recent[i][0..a.recent[i].len() - 1].clone() } else { a.recent[i].clone() }
                 let shown = if a.home != "" && path.starts_with("${a.home}/") { "~${path[a.home.len()..path.len()]}" } else { path.clone() }
+                let name = std.path.file_name(path) ?? path.clone()
+                let dir: str = std.path.parent(shown) ?? ""
+                let room = wide - ICON_W - v.measure_text(name, ui.Font.sized(13.0, ui.FACE_REGULAR)) - 32.0
+                // The end of a path says more than its start.
+                while v.measure_text(dir, ui.Font.sized(11.5, ui.FACE_REGULAR)) > room { dir = shorter(dir) ?? break }
                 let look = v.style(ui.Style { hover_bg: .Some(rgb(hue.hover)), radius: 6.0, clip_children: true })
                 v.row_ix(i, ui.Box { h: .Fixed(28.0), align: .Center, gap: 8.0, pad: ui.Insets.xy(8.0, 0.0), style: look }) { mut v =>
                     v.on_click(.Take { path: path.clone(), geo })
-                    if folder { picture(mut v, hue, "kind", "folder", ICON_W, 12.0, rgb(hue.soft)); v.decorative() } else { draw_icon(mut v, hue, std.path.file_name(path) ?? "") }
-                    v.text("name", std.path.file_name(path) ?? path.clone(), v.style(ui.Style { color: .Some(rgb(hue.text)) }))
-                    draw_line_of(mut v, "dir", std.path.parent(shown) ?? "", 11.5, hue.quiet)
+                    if folder { picture(mut v, hue, "kind", "folder", ICON_W, 12.0, rgb(hue.soft)); v.decorative() } else { draw_icon(mut v, hue, name) }
+                    v.text("name", name, v.style(ui.Style { color: .Some(rgb(hue.text)) }))
+                    draw_line_of(mut v, "dir", dir, 11.5, hue.quiet)
                 }
             }
         }

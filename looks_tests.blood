@@ -28,5 +28,7 @@ test "text can be read on everything it's drawn on, in both themes" {
         for b in [hue.side, hue.bar, hue.hover, hue.here] { pairs.push((hue.quiet, b)) }
         for b in [hue.button, hue.button_hover, hue.on, hue.tab, hue.problem_bar] { pairs.push((hue.text, b)) }
         for (a, b) in pairs { if contrast(a, b) < 4.5 { assert "$a on $b, as decimals" == "" } }
+        // Outlines don't have to be read, only seen.
+        for b in [hue.page, hue.side, hue.bar] { assert contrast(hue.outline, b) >= 3.0 }
     }
 }
