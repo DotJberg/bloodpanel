@@ -61,7 +61,7 @@ fn picture_of(order: Order, temp: str) -> Painted needs { std.sys.Fs, std.sys.Pr
 }
 
 /// What the second process does: writes a picture's size and its pixels to `out`.
-pub fn develop(from: str, want: f32, out: str) -> Result<(), str> needs { std.sys.Fs, std.sys.Process } {
+pub fn develop(from: str, want: f32, out: str) -> Result<(), str> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
     let path = from.clone()
     if from.starts_with("https://") {
         path = "$out.in"
@@ -104,8 +104,9 @@ pub fn develop(from: str, want: f32, out: str) -> Result<(), str> needs { std.sy
 
 /// Downloads with the curl that comes with the system, which uses the system's own certificates.
 /// Blood's own HTTPS is too new to trust. `-q` leaves the person's curl settings and logins out of it.
-fn fetch(from: str, to: str) -> Result<(), str> needs { std.sys.Process } {
-    let cmd = std.sys.command(if std.os.target() is .Windows { "curl.exe" } else { "/usr/bin/curl" })
+fn fetch(from: str, to: str) -> Result<(), str> needs { std.sys.Env, std.sys.Process } {
+    // By its whole path, because Git for Windows brings a curl of its own.
+    let cmd = std.sys.command(if WIN { "${std.sys.Env.var_non_empty("SystemRoot") ?? "C:/Windows"}/System32/curl.exe" } else { "/usr/bin/curl" })
     for arg in ["-q", "-sSfLg", "--proto", "=https", "--max-redirs", "5", "--connect-timeout", "10", "--max-time", "30", "--max-filesize", "$PICTURE_BYTES", "-A", "BloodPanel", "-o", to.clone(), "--url", from.clone()] { std.sys.arg(mut cmd, arg) }
     let ran: Option<std.sys.Output> = try std.sys.Process.run_status(cmd)
     if ran is .Some(done) && done.status is .Code { code: 0 } { .Ok(()) } else { .Err("it can't be downloaded") }

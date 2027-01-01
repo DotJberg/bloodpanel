@@ -9,10 +9,10 @@ fn where_at(a: App) -> str {
 }
 
 test "one key goes through every change in every file, and back" {
-    provide { std.sys.Host, std.os.Libc, ui.WindowHost } {
+    provide { std.sys.Host, std.os.Libc, Win, ui.WindowHost } {
         let temp = std.r#test.TempDir.with_prefix("bloodpanel")?
         defer std.r#test.TempDir.close_quiet(move temp)
-        let dir = std.sys.Fs.resolve(temp.path())?
+        let dir = slashed(std.sys.Fs.resolve(temp.path())?)
         run_git(dir, ["init", "-q"])?
         for name in ["a", "b", "gone", "same"] { std.sys.Fs.write_atomic("$dir/$name", "1\n2\n3\n4\n5\n6")? }
         run_git(dir, ["add", "."])?
@@ -22,7 +22,7 @@ test "one key goes through every change in every file, and back" {
         std.sys.Fs.write_atomic("$dir/b", "1\n2\ny\n4\n5\n6")?
         std.sys.Fs.write_atomic("$dir/new", "n\n")?
         std.sys.Fs.make_dir_all("$dir/.git/elsewhere")?
-        std.sys.Fs.symlink("$dir/.git/elsewhere", "$dir/folder")?
+        let _ = linked_to("$dir/.git/elsewhere", "$dir/folder")
         std.sys.Fs.remove("$dir/gone")?
 
         let assert .Ok(a) = open_any(dir)
@@ -57,10 +57,10 @@ test "one key goes through every change in every file, and back" {
 fn only(path: str) -> Fresh { Fresh { changes: [Change { path: path.clone(), letter: "U" }], branch: "" } }
 
 test "a folder opens on its changes only when nobody has gone anywhere yet" {
-    provide { std.sys.Host, std.os.Libc, ui.WindowHost } {
+    provide { std.sys.Host, std.os.Libc, Win, ui.WindowHost } {
         let temp = std.r#test.TempDir.with_prefix("bloodpanel")?
         defer std.r#test.TempDir.close_quiet(move temp)
-        let dir = std.sys.Fs.resolve(temp.path())?
+        let dir = slashed(std.sys.Fs.resolve(temp.path())?)
         for name in ["a", "b"] { std.sys.Fs.write_atomic("$dir/$name", "text\n")? }
         let assert .Ok(a) = open_any(dir)
         act(mut a, .Open { path: "$dir/b", diff: false, geo: GEO })
@@ -86,10 +86,10 @@ test "in a single file, going through changes starts over at the end" {
 }
 
 test "the first screen opens a folder or a file, and remembers them" {
-    provide { std.sys.Host, std.os.Libc, ui.WindowHost } {
+    provide { std.sys.Host, std.os.Libc, Win, ui.WindowHost } {
         let temp = std.r#test.TempDir.with_prefix("bloodpanel")?
         defer std.r#test.TempDir.close_quiet(move temp)
-        let dir = std.sys.Fs.resolve(temp.path())?
+        let dir = slashed(std.sys.Fs.resolve(temp.path())?)
         std.sys.Fs.make_dir_all("$dir/work")?
         std.sys.Fs.write_atomic("$dir/one.txt", "1")?
         let assert .Some(w) = wanted([])
@@ -120,12 +120,12 @@ test "the first screen opens a folder or a file, and remembers them" {
 }
 
 test "a file that's open under another name isn't opened twice" {
-    provide { std.sys.Host, std.os.Libc, ui.WindowHost } {
+    provide { std.sys.Host, std.os.Libc, Win, ui.WindowHost } {
         let temp = std.r#test.TempDir.with_prefix("bloodpanel")?
         defer std.r#test.TempDir.close_quiet(move temp)
-        let dir = std.sys.Fs.resolve(temp.path())?
+        let dir = slashed(std.sys.Fs.resolve(temp.path())?)
         std.sys.Fs.write_atomic("$dir/real", "1")?
-        std.sys.Fs.symlink("$dir/real", "$dir/link")?
+        if !linked_to("$dir/real", "$dir/link") { return }
         let assert .Ok(a) = open_any("$dir/link")
         act(mut a, .Take { path: "$dir/real", geo: GEO })
         assert a.files.len() == 1

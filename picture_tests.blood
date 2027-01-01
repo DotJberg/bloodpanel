@@ -9,7 +9,7 @@ fn square(w: u32, h: u32) -> image.Image {
 fn number(bytes: [u8], i: u64) -> u64 { bytes[i * 4].to_u64() | bytes[i * 4 + 1].to_u64() << 8 | bytes[i * 4 + 2].to_u64() << 16 }
 
 test "pictures are read and made to fit, and anything else is refused" {
-    provide { std.sys.Host, std.os.Libc } {
+    provide { std.sys.Host, std.os.Libc, Win } {
         let temp = std.r#test.TempDir.with_prefix("bloodpanel")?
         defer std.r#test.TempDir.close_quiet(move temp)
         let dir = temp.path()

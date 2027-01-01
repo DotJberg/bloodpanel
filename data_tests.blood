@@ -10,7 +10,7 @@ fn put(path: str, data: [u8]) needs { std.sys.Fs } {
 }
 
 /// Runs `body` with the path of a temporary file called `name`.
-fn with_named(name: str, data: [u8], body: |str| -> ()) needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
+fn with_named(name: str, data: [u8], body: |str| -> ()) needs { std.sys.Env, std.sys.Fs, std.os.Libc, Win } fails { std.sys.IoError } {
     with_file("", 0o644) { path =>
         let dir: str = std.path.parent(path) ?? ""
         put("$dir/$name", data)
@@ -158,7 +158,7 @@ test "typing in a table changes nothing" {
 }
 
 test "clicking picks a cell, and a double click opens its record" {
-    provide { std.sys.Host, std.os.Libc } {
+    provide { std.sys.Host, std.os.Libc, Win } {
         with_named("t.csv", "name,city\nAda,London\nGrace,New York\n") { path =>
             let assert .Ok(a) = open_any(path)
             a.w = W
@@ -195,7 +195,7 @@ test "JSONL shows a record for each line that has one" {
 }
 
 test "Parquet rows come back as JSON" {
-    provide { std.sys.Host, std.os.Libc } {
+    provide { std.sys.Host, std.os.Libc, Win } {
         with_named("t.parquet", std.enc.base64_decode_vec(TINY, .Standard)?) { path =>
             let assert .Ok(p) = try Parquet.open(path)
             assert p.count == 4
@@ -225,7 +225,7 @@ test "Parquet rows come back as JSON" {
 }
 
 test "damaged Parquet files never crash" {
-    provide { std.sys.Host, std.os.Libc } {
+    provide { std.sys.Host, std.os.Libc, Win } {
         let whole = std.enc.base64_decode_vec(TINY, .Standard)?
         with_named("t.parquet", whole) { path =>
             let seed: u64 = 1
@@ -288,7 +288,7 @@ test "broken JSON never confuses the explanation" (seed: u64, mut random: std.Ta
 }
 
 test "fixing a file and saving it brings its table or records back" {
-    provide { std.sys.Host, std.os.Libc } {
+    provide { std.sys.Host, std.os.Libc, Win } {
         for (name, broken, fixed, view) in [
             ("t.csv", "a,b\n\"x,1\n", "a,b\n\"x\",1\n", View.Table)
             ("t.jsonl", "{\"a\":1\n", "{\"a\":1}\n", View.Record)

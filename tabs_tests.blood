@@ -1,6 +1,6 @@
 namespace bloodpanel
 
-fn act(mut a: App, move msg: Msg) needs { ui.WindowHost, std.sys.Fs, std.sys.Process, std.os.Libc } {
+fn act(mut a: App, move msg: Msg) needs { ui.WindowHost, std.sys.Fs, std.sys.Process, std.os.Libc, Win } {
     let cmds = ui.Cmds.new<Msg>()
     a.on(move msg, mut cmds)
     a.perform(mut cmds, 0)
@@ -18,14 +18,14 @@ fn strip(a: App) -> str {
 }
 
 /// Chooses a file in the list.
-fn choose(mut a: App, path: str) needs { ui.WindowHost, std.sys.Fs, std.sys.Process, std.os.Libc } { act(mut a, .Open { path: path.clone(), diff: false, geo: TAB_GEO }) }
+fn choose(mut a: App, path: str) needs { ui.WindowHost, std.sys.Fs, std.sys.Process, std.os.Libc, Win } { act(mut a, .Open { path: path.clone(), diff: false, geo: TAB_GEO }) }
 
 fn click(x: f32, y: f32) -> Vec<ui.Input> { [.Down { x, y }, .Up { x, y }] }
 
-fn with_folder(body: |str| -> ()) needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
+fn with_folder(body: |str| -> ()) needs { std.sys.Env, std.sys.Fs, std.os.Libc, Win } fails { std.sys.IoError } {
     let temp = std.r#test.TempDir.with_prefix("bloodpanel")?
     defer std.r#test.TempDir.close_quiet(move temp)
-    let dir = std.sys.Fs.resolve(temp.path())?
+    let dir = slashed(std.sys.Fs.resolve(temp.path())?)
     std.sys.Fs.make_dir_all("$dir/sub")?
     for name in ["a.txt", "b.txt", "c.txt", "d.txt", "sub/a.txt"] { put("$dir/$name", "text of $name\n") }
     body(dir)
@@ -34,7 +34,7 @@ fn with_folder(body: |str| -> ()) needs { std.sys.Env, std.sys.Fs, std.os.Libc }
 const TAB_GEO: Geo = Geo { w: 700.0, h: 400.0, cw: 8.0 }
 
 test "looking at files shares one tab, until one is chosen again or edited" {
-    provide { std.sys.Host, std.os.Libc, ui.WindowHost } {
+    provide { std.sys.Host, std.os.Libc, Win, ui.WindowHost } {
         with_folder { dir =>
             let assert .Ok(a) = open_any(dir)
             assert strip(a) == "" && a.tabs_h() == 0.0
@@ -71,7 +71,7 @@ test "looking at files shares one tab, until one is chosen again or edited" {
 }
 
 test "closing a tab asks about unsaved edits, and a closed one can come back" {
-    provide { std.sys.Host, std.os.Libc, ui.WindowHost } {
+    provide { std.sys.Host, std.os.Libc, Win, ui.WindowHost } {
         with_folder { dir =>
             let assert .Ok(a) = open_any(dir)
             for name in ["a.txt", "b.txt", "c.txt"] { for _ in 0..2 { choose(mut a, "$dir/$name") } }
@@ -99,7 +99,7 @@ test "closing a tab asks about unsaved edits, and a closed one can come back" {
 }
 
 test "whatever happens to the tabs, they match the files and no edit gets lost" (seed: u64, mut random: std.Tape) {
-    provide { std.sys.Host, std.os.Libc, ui.WindowHost } {
+    provide { std.sys.Host, std.os.Libc, Win, ui.WindowHost } {
         with_folder { dir =>
             let assert .Ok(a) = open_any(dir)
             a.w = 700.0

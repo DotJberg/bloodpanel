@@ -38,7 +38,7 @@ fn draw_start(a: App, mut v: ui.View<Msg>, hue: Hues, geo: Geo) {
                     v.on_click(.Take { path: path.clone(), geo })
                     if folder { picture(mut v, hue, "kind", "folder", ICON_W, 12.0, rgb(hue.soft)); v.decorative() } else { draw_icon(mut v, hue, name) }
                     v.text("name", name, v.style(ui.Style { color: .Some(rgb(hue.text)) }))
-                    draw_line_of(mut v, "dir", dir, 11.5, hue.quiet)
+                    draw_line_of(mut v, "dir", native(dir), 11.5, hue.quiet)
                 }
             }
         }
