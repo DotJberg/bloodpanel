@@ -30,8 +30,8 @@ CloseApplications=no
 
 [Files]
 Source: "{#Out}\bloodpanel.exe"; DestDir: "{app}"; Flags: ignoreversion
-; The same program again under the name of the command. A link or a script would not work in every terminal.
-Source: "{#Out}\bloodpanel.exe"; DestDir: "{app}"; DestName: "bp.exe"; Flags: ignoreversion
+; The same program again under the name of the command, as a console program. A link or a script would not work in every terminal.
+Source: "{#Out}\bp.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Out}\LICENSES.txt"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]

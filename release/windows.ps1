@@ -23,7 +23,7 @@ $version = [regex]::Match((Get-Content "$root\package.blood" -Raw), '(?m)^\s*ver
 if (!$version) { throw 'package.blood has no version' }
 
 New-Item -ItemType Directory -Force $out | Out-Null
-Remove-Item "$out\bloodpanel.exe", "$out\BloodPanel-windows-x64-setup.exe" -ErrorAction SilentlyContinue
+Remove-Item "$out\bloodpanel.exe", "$out\bp.exe", "$out\BloodPanel-windows-x64-setup.exe" -ErrorAction SilentlyContinue
 $before = $env:Path, $env:BLOOD_CPU
 Push-Location $root
 try {
@@ -32,6 +32,14 @@ try {
     $env:BLOOD_CPU = 'generic'
     & $blood build -o "$out\bloodpanel.exe"
     if ($LASTEXITCODE) { throw 'the build failed' }
+    # Shells don't wait for a window program, and PowerShell then loses what it prints. So the command is the
+    # same program with one number in its header changed: 3 is a console program, and 2 one with windows.
+    $bytes = [IO.File]::ReadAllBytes("$out\bloodpanel.exe")
+    $at = [BitConverter]::ToInt32($bytes, 60) + 92
+    if ($bytes[$at] -ne 2) { throw 'bloodpanel.exe is not a window program' }
+    $bytes[$at] = 3
+    [IO.File]::WriteAllBytes("$out\bp.exe", $bytes)
+    if (!(& "$out\bp.exe" --help)) { throw 'bp.exe prints nothing' }
     # The licences of everything in the program, which have to come with it.
     $toolchain = [regex]::Match((Get-Content package.blood -Raw), '(?m)^\s*toolchain: "([0-9.]+)"').Groups[1].Value
     if ((& $blood --version) -notmatch "^blood $([regex]::Escape($toolchain)) ") { throw "package.blood asks for Blood $toolchain, and $blood is another one" }

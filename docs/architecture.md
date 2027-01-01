@@ -23,7 +23,7 @@ Tests and `bench.blood` do the same without a window.
 
 Each sends what it found through a channel and wakes the window, and the main loop turns that into a `Msg`.
 
-Every window is a process of its own, so `App.root` is only ever set once. A folder that is already open gets no second window from the command line, unless that has `--wait`. Started from a terminal, BloodPanel starts a copy of itself and gives the terminal back, because Ctrl+C would lose unsaved edits. `--wait` keeps it there, for programs such as Git.
+Every window is a process of its own, so `App.root` is only ever set once. A folder that is already open gets no second window from the command line, unless that has `--wait`. Started from a terminal or by an agent, BloodPanel starts a copy of itself and ends, because Ctrl+C, or an agent that gives up waiting, would lose unsaved edits. `--wait` keeps it there, for programs such as Git. On Windows, `bp.exe` is the same program marked as a console program (`release/windows.ps1`), because shells only wait for what those print.
 
 ## One file, several views
 

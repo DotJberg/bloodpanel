@@ -13,13 +13,25 @@ pub fn main() -> u8 {
         }
         if w.say != "" { find_terminal(); return if (try std.sys.Stdio.write_out(w.say)) is .Ok(_) { 0 } else { 1 } }
         let (home, config) = homes()
-        match start_with(w, calls_dir(if home == "" { "" } else { places(home, config, "").0 })) {
+        let calls_at = calls_dir(if home == "" { "" } else { places(home, config, "").0 })
+        let front = at_terminal()
+        match start_with(w, calls_at, front) {
             .Ok(.None) => 0
             .Ok(.Some(app)) => {
                 // Gives the terminal back, where Ctrl+C would close BloodPanel with its unsaved edits. Another
-                // program, such as Git, can ask it to stay with `--wait`. The copy has no terminal, so it stays.
-                // cmd never waits for a window program, so there it takes `start /wait bp --wait FILE`.
-                if w.shot == "" && !w.wait && at_terminal() && start(std.sys.Process.self_path() ?? "", asked, !MAC) { return 0 }
+                // program, such as Git, can ask it to stay with `--wait`.
+                // An agent would wait for the window to close, or close it by giving up, so it's the same there.
+                // With nothing to open, it was the system that started BloodPanel. The copy is told to stay, or
+                // it would start another one.
+                let again = asked.clone()
+                again.push("--wait")
+                let left = leave_console()
+                if w.shot == "" && !w.wait && (left || front || (!WIN && !asked.is_empty())) && start(std.sys.Process.self_path() ?? "", again, !MAC && front) {
+                    // An agent often asks for the next file straight away, and that has to find this window.
+                    if front || calls_at == "" || app.root == "" || opens(calls_at, app.root) { return 0 }
+                    std.sys.Stdio.eprintln("bp: the window didn't open")
+                    return 1
+                }
                 let a = move app
                 if home != "" { a.read_settings(home, config, std.sys.Env.var_non_empty("XDG_CURRENT_DESKTOP") ?? ""); a.system_light = win_light() ?? a.system_light }
                 if w.shot != "" { screenshot(move a, w.shot) } else { run(move a) }
@@ -30,9 +42,12 @@ pub fn main() -> u8 {
 }
 
 /// The window to open. Nothing when another one has shown it already.
-fn start_with(w: Wanted, dir: str) -> Result<Option<App>, str> needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio, Win } {
+fn start_with(w: Wanted, dir: str, front: bool) -> Result<Option<App>, str> needs { std.sys.Fs, std.sys.Clock, std.sys.Process, Win } {
     let (root, places) = places_in(w.paths)?
-    if w.shot == "" && !w.wait && hand_over(dir, root, places, at_terminal()) { return .Ok(.None) }
+    if w.shot == "" && !w.wait {
+        if front { pass_front() }
+        if hand_over(dir, root, places, front) { return .Ok(.None) }
+    }
     .Ok(.Some(open_wanted(root, places)?))
 }
 
@@ -142,6 +157,7 @@ fn run(move app: App) -> u8 needs { ui.desktop.Host, ui.WindowHost, std.sys.Fs, 
             while a.typing == 0 && calls.try_recv() is .Ok(call) {
                 let front = call.front
                 let _ = r.send(mut a, ui.app.MAIN, .Called(call)) { mut a, move msg, mut cmds => a.on(move msg, mut cmds); a.perform(mut cmds, host) }
+                if !front { restore_quietly() }
                 if front || !show_window() { let _ = r.with_window(ui.app.MAIN) { mut w => w.set_visible(true) } }
             }
             for order in std.mem.take(mut a.orders) { let _ = orders.send(order.clone()) }

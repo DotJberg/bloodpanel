@@ -236,6 +236,12 @@ pub extern service Win {
     fn replace_file(@ptr path: [u16], @ptr new: [u16], backup: u64, flags: u32, a: u64, b: u64) -> i32 = "ReplaceFileW";
     fn reg_value(root: u64, @ptr key: [u16], @ptr name: [u16], flags: u32, mut kind: u32, mut value: u32, mut size: u32) -> i32 = "RegGetValueW";
     fn free_console() -> i32 = "FreeConsole";
+    fn console_page() -> u32 = "GetConsoleCP";
+    fn allow_front(pid: u32) -> i32 = "AllowSetForegroundWindow";
+    fn next_window(parent: u64, after: u64, class: u64, title: u64) -> u64 = "FindWindowExW";
+    fn window_pid(window: u64, mut pid: u32) -> u32 = "GetWindowThreadProcessId";
+    fn is_minimized(window: u64) -> i32 = "IsIconic";
+    fn show_as(window: u64, how: i32) -> i32 = "ShowWindow";
     fn handle_info(handle: u64, what: i32, @ptr mut info: [u16], size: u32) -> i32 = "GetFileInformationByHandleEx";
 }
 
@@ -246,12 +252,49 @@ fn at_terminal() -> bool needs { std.sys.Stdio, Win } {
     // The length in bytes comes first, and then the name.
     let info: Vec<u16> = Vec.filled(260, 0)
     if Win.handle_info(input, 2, mut info, 520) != 0 { return is_bash_terminal(std.sys.utf16_slice_to_utf8(info[2..2 + std.num.min(info[0].to_u64() / 2, 258)]) ?? "") }
+    // `bp.exe` has the console already, see `leave_console`.
+    if std.sys.Stdio.is_tty(0) { return true }
     // A window program only gets to see the console, and input from it, once it shares it. Sharing it for
     // longer would let Ctrl+C close the window.
     if Win.attach_console(std.u32.MAX) == 0 { return false }
     let tty = std.sys.Stdio.is_tty(0)
     let _ = Win.free_console()
     tty
+}
+
+/// Shells only wait for what a console program prints, so `windows.ps1` makes `bp.exe` one. This lets go of
+/// its console, where Ctrl+C would close the window. True when there was one: the copy that `start` makes
+/// has none, and neither has `bloodpanel.exe`.
+fn leave_console() -> bool needs { Win } {
+    if !(std.os.target() is .Windows) { return false }
+    // Letting go says it went well without a console too.
+    let had = Win.console_page() != 0
+    let _ = Win.free_console()
+    had
+}
+
+/// Lets the window that gets a note come to the front. Windows only lets the program someone just started do
+/// that, and the other one's button in the taskbar would flash instead.
+fn pass_front() needs { Win } {
+    if !(std.os.target() is .Windows) { return }
+    // Any program, because a lock doesn't say whose it is.
+    let _ = Win.allow_front(std.u32.MAX)
+}
+
+/// Brings a minimized window back without the keyboard, which Windows would give it otherwise. What someone
+/// types to an agent would then end up in a file.
+fn restore_quietly() needs { std.sys.Process, Win } {
+    if !(std.os.target() is .Windows) { return }
+    let window = 0u64
+    // There are never this many windows, but they can change places meanwhile.
+    for _ in 0..10_000 {
+        window = Win.next_window(0, window, 0, 0)
+        if window == 0 { return }
+        let pid = 0u32
+        let _ = Win.window_pid(window, mut pid)
+        // SW_SHOWNOACTIVATE
+        if pid.to_u64() == std.sys.Process.pid().to_u64() && Win.is_minimized(window) != 0 { let _ = Win.show_as(window, 4); return }
+    }
 }
 
 /// Git Bash's own terminal is a pipe, with a name such as `\msys-1888ae32e00d56aa-pty0-from-master`.

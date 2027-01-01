@@ -201,6 +201,12 @@ fn is_open(dir: str, root: str) -> bool needs { std.sys.Fs } {
     busy
 }
 
+/// Waits until a window that was just started has this folder open. False when that takes too long.
+fn opens(dir: str, root: str) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    for _ in 0..500 { if is_open(dir, root) { return true }; std.sys.Clock.sleep(std.time.millis(10)) }
+    false
+}
+
 /// Hands what's asked to the window that has the folder open, or for files alone, the nearest folder
 /// around the first one. False when there's none, so it needs a window of its own.
 fn hand_over(dir: str, root: str, places: [Target], front: bool) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Process } {
