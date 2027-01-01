@@ -18,6 +18,15 @@ blood build bloodpanel.bench.main -o /tmp/bloodpanel-bench && /tmp/bloodpanel-be
 /tmp/bloodpanel-bench FOLDER WORD     # times a folder search
 ```
 
+On Linux, the same commands work once these are installed (Ubuntu 26.04, with Clang 21), and the official `wgpu-native` v29 is unpacked into `/usr/local`:
+
+```sh
+sudo apt-get install -y libwayland-dev libxkbcommon-dev libfreetype-dev libharfbuzz-dev libfontconfig-dev libxcb-randr0-dev zenity
+# wgpu-linux-x86_64-release.zip from github.com/gfx-rs/wgpu-native/releases/tag/v29.0.1.1:
+# libwgpu_native.so into /usr/local/lib, webgpu.h and wgpu.h into /usr/local/include/webgpu, then
+sudo ldconfig
+```
+
 - No I/O: `buffer.blood` (text, undo, lines and columns), `changes.blood` (comparing two versions, which row shows what, and conflict markers), `editor.blood` (one open file and its keys), `app.blood` (the window: open files, file list, closing).
 - `data.blood` (no I/O): finding rows in CSV, TSV, JSONL and JSON, moving around tables and records, and laying a record out as a page. `parquet.blood`: our own Parquet reader. `problems.blood`: format errors, and the strip that shows them.
 - `find.blood` (no I/O): finding and replacing text in one file, regexes, and `--goto`. `search.blood` (no I/O): the view that searches the folder and replaces in it. `seek.blood`: the thread that does it.
@@ -27,9 +36,11 @@ blood build bloodpanel.bench.main -o /tmp/bloodpanel-bench && /tmp/bloodpanel-be
 - `tabs.blood` (no I/O): the tabs. `settings.blood` (no I/O): the settings popup.
 - `start.blood` (no I/O): the first screen, and what shows beside the file list while no file is open.
 - `disk.blood`: loading, saving, listing folders and the clipboard. `git.blood`: `HEAD`, changed files and the folder watcher. `main.blood`: startup and the window. `bench.blood`: timings.
-- macOS keeps the top 32 points of the window for dragging it, so nothing there can be clicked. That strip (`TITLE_H`) only holds the title, which is the file's path (`App.title`), cut at the start when it's long. Every button goes below it.
+- `system.blood`: what differs between systems. `system_tests.blood` checks it. Everywhere else, keys and labels are written the Mac's way (`⌘`, `mods.cmd`), and `spell`, `mac_key`, `ctrl_and` and `wheel` turn them into what Linux has. A function that only one system has needs `std.os.target() is .MacOs` written out around it, because with `MAC` the other system's program still asks for it. To check the Mac version without a Mac, `blood build --emit ir --target aarch64-apple-darwin -o DIR` compiles it without linking, and its `declare` lines are the outside functions it needs.
+- On the Mac, macOS keeps the top 32 points of the window for dragging it, so nothing there can be clicked. That strip (`TITLE_H`) only holds the title, which is the file's path (`App.title`), cut at the start when it's long. Every button goes below it.
 - The file list has two tabs, Files and Changes. Changes groups what Git reports, and opening a file from it shows the text with its diff.
 - Settings (Cmd+, or the button under the file list) holds the theme, which follows macOS unless someone chooses one, and whether pages show pictures from the web. Both are saved, with the text size, in `~/Library/Application Support/BloodPanel/settings.json`. Set `HOME` to another folder when testing, so the owner's settings stay as they are.
+- On Linux the settings are in `$XDG_CONFIG_HOME/bloodpanel` or `~/.config/bloodpanel`. The theme follows GNOME's `color-scheme` or KDE's color scheme. When testing that with `gsettings`, start `dbus-run-session` itself with the other `HOME`, or it changes the real setting.
 - Loading the icons (SF Symbols) takes about 35 ms, so the first frame leaves room for them and the second draws them (`App.icons`).
 - `App.tabs` holds paths, and `App.files` what's open. Looking at a file puts it in one shared tab, in italics (`App.preview`), which the next file takes over. A second click or an edit keeps it. A file whose shared tab was taken over stays in `App.files` with its place, and closing a tab lets go of the file.
 - `App.at` is `NO_FILE` when no file is open, so check it before using it. Closing something with unsaved edits asks first (`Closing`).
@@ -40,6 +51,14 @@ blood build bloodpanel.bench.main -o /tmp/bloodpanel-bench && /tmp/bloodpanel-be
 - Opening a file unfolds its folders in the list and scrolls to it (`find_in_list`).
 - The scroll strip only draws when a file doesn't fit. Each of its marks looks up what's in its part of the file with binary searches (`marks_in`), so a million matches cost as much as a few.
 - Cmd+Plus, Cmd+Minus and Cmd+0 change the size of text, tables and pages (`App.pt`), which is saved in the settings. Everything around them keeps its size. Get heights from `Geo.line`, `row` and `head`, never from a constant.
+- On Linux there is no menu bar, and no strip for the title (`TITLE_H` is 0): the path is in the window's own title bar. Blood names the app after the first title on Wayland, so the first one is always "BloodPanel".
+- On Linux, Cmd is Ctrl and Option is Alt. Ctrl+Left and Right, and Ctrl+Backspace and Delete, go by words, Ctrl+Home and End go to both ends, and Ctrl+Y is redo. Shortcuts that differ: Ctrl+H replaces (also Ctrl+Alt+F), Shift+F3 finds the previous one (Ctrl+Shift+G opens Changes), Ctrl+O opens a file and Ctrl+Shift+O a folder, Ctrl+PageUp and PageDown change tabs, and Shift and the wheel scroll sideways.
+- SF Symbols don't exist on Linux, so `lines_for` has a line drawing for each icon. A test fails when a new icon has none.
+- `ui` draws only the fonts it's given, so `font_files` asks `fc-match` for an italic and a Chinese, Japanese and Korean one, and `face_for` picks it for text that needs it. There are no color emoji.
+- `ui.desktop` does nothing on Linux (Blood 0.0.28). `zenity` or `kdialog` asks for a file or a folder, on a thread of its own, and `xdg-open` opens links.
+- GNOME gives Wayland windows no title bar, and `ui` can't draw or drag its own, so there BloodPanel goes through X11 (`choose_display`). Everywhere else it uses Wayland when there is one.
+- glibc gives memory over 32 MB back after every edit, which made each key take 53 ms in an 83 MB file. `keep_memory` raises that to 512 MB, and it takes 10 ms. It has to run just before the window opens, because Blood sets its own limit until there are threads.
+- What `ui` can't do on Linux yet: scroll sideways with a touchpad, screen readers, and typing Chinese, Japanese or Korean with an input method on Wayland.
 - Every item in the menu bar presses its own shortcut, so menus and keys can't differ. A test checks that each one does something. `menu.blood` talks to Objective-C's library directly, because Blood 0.0.28 refuses its `objc` package in other projects.
 - Cmd+O asks for a file or a folder (`App.pick`, with `ui.desktop.open_files`, which only macOS can do for both at once). A folder takes over a window with nothing open. Otherwise it gets its own window, which is another process (`another`), so `App.root` is only ever set once.
 - `recent`, next to `settings.json`, holds the last eight files and folders that were opened, one on each line. Folders end in a slash.
@@ -56,7 +75,7 @@ blood build bloodpanel.bench.main -o /tmp/bloodpanel-bench && /tmp/bloodpanel-be
 - `.md` and `.markdown` files open as a page, up to 4 MB (`PAPER_BYTES`). Larger ones open as text, with the same switch. From Changes, a folder search or `--goto`, they open as text. The page is a locked `Editor` in `Data.page`, and `Paper.spots` ties places on it to places in the file, so switching keeps the place.
 - The page is parsed by the official `md` package. Bold italic shows as bold, and HTML tags other than the common ones are left out.
 - A second BloodPanel process reads each picture (`--picture`, only for itself), because one that crashed this process would lose unsaved edits. Six run at once. A picture's description shows until it's here, and when it can't be shown. Text stays where it was when a picture arrives above it.
-- The `image` package reads PNG, JPEG, GIF, WebP and BMP. macOS's `sips` turns SVG, HEIC and the rest into PNG. Only the first frame of a GIF shows.
+- The `image` package reads PNG, JPEG, GIF, WebP and BMP. macOS's `sips` turns SVG, HEIC and the rest into PNG. On Linux the `svg` package draws SVG, except drawings with text, a stylesheet or a picture inside (most badges), which would lose them, so they keep their description. So do AVIF, ICO and HEIC. Only the first frame of a GIF shows.
 - Pictures from the web always come over HTTPS, with the system's `curl`, because Blood's own HTTPS says it isn't ready for production. Pictures are at most 32 MB.
 - `App.todo` is `LookAround` once a second, which also fetches pictures again when their file changed.
 - Laying out a page needs the window to measure text, so `App.ready_page` does it after `App.ready`.
@@ -115,6 +134,19 @@ A lookbehind and lookahead (`(?<=fn )\w+_row(?=\()`) takes 117-178 ms in the sam
 
 Searching a folder with two Parquet files (200,000 chats, and 5,000 rows of 300 columns; 20 MB, about 256 MB unpacked) for a word that isn't there takes 237-253 ms.
 
+On Linux (Ubuntu 26.04, AMD Renoir laptop chip with its built-in graphics, 14 GB), 1000 x 720 at 2x, three runs each, with generated files of about the same size:
+
+| File | First frame | Scroll, median | Scroll, 99th percentile | Typing at the top, median | Typing, 99th percentile |
+|---|---|---|---|---|---|
+| Rust, 102,000 lines, 4.6 MB | 92-94 ms | 1.2-1.4 ms | 2.0-3.1 ms | 2.1 ms | 4.6-5.2 ms |
+| The same, with 34,000 changes showing | 113-114 ms | 2.8-3.0 ms | 4.5-4.7 ms | 4.2-4.4 ms | 5.6-6.4 ms |
+| JSONL, 20,000 lines, 83 MB | 199-201 ms | 1.9-2.2 ms | 3.1-4.5 ms | 9.7-10.0 ms | 45-47 ms |
+| CSV table, 700,000 rows, 75 MB | 260-263 ms | 1.7-1.9 ms | 2.5-3.3 ms | | |
+| Markdown page, 220 KB | 97-101 ms | 1.2-1.4 ms | 2.2 ms | | |
+| Markdown page, 3.9 MB | 227-230 ms | 1.4 ms | 2.2-2.4 ms | | |
+
+About 85 ms of each first frame is there for the smallest file too. Going to the next record takes 1.6-1.7 ms. The same two folder searches take 18-20 ms and 63-67 ms, after 10 ms to list the files.
+
 These are times inside the process, drawn offscreen, so they leave out process launch and the display.
 
 ## Product rules
@@ -126,7 +158,7 @@ These are times inside the process, drawn offscreen, so they leave out process l
 - Speed is the main feature: startup, scrolling and search. Measure before claiming a number, and record how it was measured.
 - Every text file opens. Unsupported languages show as plain text, never as an error.
 - Only write to a file when the user saves it. Never lose unsaved edits, and never silently overwrite a file that changed on disk. Never change Git state.
-- macOS on Apple silicon first, then Windows, then Linux. Blood's Windows support is experimental. No mobile versions. Build the features first, then settle the looks, then work on other platforms.
+- macOS on Apple silicon first, then Windows and Linux. It works on Linux, but isn't packaged there yet. Blood's Windows support is experimental. No mobile versions. Build the features first, then settle the looks, then work on other platforms.
 - It is a standard desktop app, installed like VS Code: a normal download or a Homebrew cask, which also adds the `bloodpanel` command. Not in the Mac App Store.
 
 ## Build order

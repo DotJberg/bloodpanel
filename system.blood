@@ -140,14 +140,27 @@ fn start(program: str, arg: str) -> bool needs { std.sys.Process } {
     ran is .Some(done) && done.status is .Code { code: 0 }
 }
 
-extern service Libc {
+pub extern service Libc {
     fn unsetenv(name: std.ffi.CStr) -> i32 = "unsetenv";
+    fn mallopt(what: i32, to: i32) -> i32 = "mallopt";
+}
+
+/// An edit copies the file, and Linux takes big blocks back after each one, so typing in a file of
+/// 83 MB took 53 ms instead of 10. This lets it keep them. Blood sets its own limit of 32 MB until
+/// there are threads, so call this just before the window opens.
+/// shortcut: up to 512 MB stays taken after a big file closes, call `std.mem.trim_heap` then if that matters
+pub fn keep_memory() needs { Libc } {
+    // Written out instead of `MAC`, or the Mac's program asks for `mallopt` too, which it doesn't have.
+    if std.os.target() is .MacOs { return }
+    // M_MMAP_THRESHOLD and M_TRIM_THRESHOLD.
+    for what in [-3i32, -1i32] { let _ = Libc.mallopt(what, 536870912) }
 }
 
 /// GNOME gives a Wayland window no title bar, and `ui` can't draw or drag its own, so there would be
 /// no way to move or close it. Through X11, which GNOME also runs, it gets a normal one.
 fn choose_display() needs { std.sys.Env, Libc } {
-    if MAC || !(std.sys.Env.var_non_empty("DISPLAY") is .Some(_)) { return }
+    if std.os.target() is .MacOs { return }
+    if !(std.sys.Env.var_non_empty("DISPLAY") is .Some(_)) { return }
     if (std.sys.Env.var_non_empty("XDG_CURRENT_DESKTOP") ?? "").contains("GNOME") { let _ = Libc.unsetenv(c"WAYLAND_DISPLAY") }
 }
 

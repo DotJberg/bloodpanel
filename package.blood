@@ -27,6 +27,6 @@ Package {
     ]
     // For `std.os.save_atomic`, which keeps permissions and survives a power cut, and to wake the
     // window when Git status is ready.
-    // `unsetenv` is for GNOME, see `system.blood`. The rest is for the Mac's menu bar.
-    ffi: Ffi { symbols: ["blood_ui_post_event", "unsetenv", "bloodpanel_menu_pick", "objc_getClass", "objc_msgSend", "sel_registerName", "class_addMethod"] }
+    // `unsetenv` and `mallopt` are for Linux, see `system.blood`. The rest is for the Mac's menu bar.
+    ffi: Ffi { symbols: ["blood_ui_post_event", "unsetenv", "mallopt", "bloodpanel_menu_pick", "objc_getClass", "objc_msgSend", "sel_registerName", "class_addMethod"] }
 }

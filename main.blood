@@ -86,6 +86,7 @@ fn run(move app: App) -> u8 needs { ui.desktop.Host, ui.WindowHost, std.sys.Fs, 
     let a = move app
     a.ready()
     choose_display()
+    keep_memory()
     let r = ui.app.Runner.open<ui.app.Main, Msg>()
     defer r.close()
     if !turn(mut r, mut a) || !r.is_open(ui.app.MAIN) { return 2 }
