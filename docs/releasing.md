@@ -46,10 +46,10 @@ powershell -ExecutionPolicy Bypass -File release\windows.ps1                    
 
 ## Releasing
 
-Only when the owner asks. 0.1.0 went like this:
+Only when the owner asks:
 
 1. Set `version` in `package.blood`, and push that commit to `main`. Everything is built from that one commit, after the tests and lint pass on each system.
 2. Build the downloads, each on its own system.
 3. `gh release create vVERSION --draft --target COMMIT`, signed in as DotJberg, and put all five files on it. Compare their SHA-256 with the builds, and only then publish it. The download page links to `releases/latest/download/NAME`, so the names have to stay the same.
-4. Put the new version and the SHA-256 of the .dmg in `Casks/bloodpanel.rb` in `DotJberg/homebrew-tap`, and try `brew upgrade --cask bloodpanel`. From the first version after 0.1.0, the cask also needs `binary "#{appdir}/BloodPanel.app/Contents/MacOS/bloodpanel", target: "bp"`.
+4. Put the new version and the SHA-256 of the .dmg in `Casks/bloodpanel.rb` in `DotJberg/homebrew-tap`, and try `brew upgrade --cask bloodpanel`.
 5. The sizes on the download page are in `src/bloodpanel.ts` in `DotJberg/dotjberg.com`. Cloudflare publishes each push to its `main`.
