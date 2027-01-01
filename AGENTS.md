@@ -40,7 +40,7 @@ blood build -o bloodpanel.exe
 powershell -ExecutionPolicy Bypass -File release\windows.ps1     # makes release\out\BloodPanel-windows-x64-setup.exe
 ```
 
-- `release/mac.sh` signs the app and has Apple check it when `SIGN` and `NOTARY` are set (not tried yet, that needs a Developer ID certificate). Without them it only runs on the Mac that made it. `release/Info.plist` lists BloodPanel under Open With for text, data and folders, and never as the default.
+- `release/mac.sh` signs the app and has Apple check it when `SIGN` and `NOTARY` are set, as the script says. Apple's check takes a few minutes. The owner's Mac has both: the certificate (until January 31, 2028) and the profile `bloodpanel` are in its keychain. Without them the app only runs on the Mac that made it. `release/Info.plist` lists BloodPanel under Open With for text, data and folders, and never as the default.
 - `release/linux.sh` also needs `sudo apt-get install -y patchelf dpkg-dev unzip desktop-file-utils appstream`. It downloads `wgpu-native`, `appimagetool` and the AppImage runtime, and checks them against the SHA-256 in the script. The same commit gives the same files.
 - The Linux downloads need glibc 2.38: Ubuntu 24.04, Debian 13, or Fedora 39 and later. Tried in clean containers of Ubuntu 24.04 and 26.04, Debian 13 and Fedora 45. Ubuntu 22.04 and Debian 12 are too old, and apt refuses there. `__isoc23_strtol` in Blood's own C code and the bundled `libxkbcommon` are what ask for 2.38.
 - They're built with `BLOOD_CPU=generic`, for every 64-bit Intel or AMD processor. Blood's default needs one from about 2013. In `bench.blood` both are equally fast, except that looking for a rare word in 83 MB takes 17-18 ms instead of 7.
@@ -205,7 +205,7 @@ These are times inside the process, drawn offscreen, so they leave out process l
 - Every text file opens. Unsupported languages show as plain text, never as an error.
 - Only write to a file when the user saves it. Never lose unsaved edits, and never silently overwrite a file that changed on disk. Never change Git state.
 - macOS on Apple silicon first, then Windows and Linux. Blood's Windows support is experimental. No mobile versions. Build the features first, then settle the looks, then work on other platforms.
-- It is a standard desktop app, installed like VS Code: a normal download or a Homebrew cask, which also adds the `bloodpanel` command. Not in the Mac App Store.
+- It is a standard desktop app, installed like VS Code: a normal download from the website, or on the Mac also a Homebrew cask from our own tap, which adds the `bloodpanel` command. Not in the Mac App Store, and not in winget, Scoop, the AUR, Snap or Flathub.
 
 ## Build order
 
