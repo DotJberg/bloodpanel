@@ -50,13 +50,11 @@ Ask your agent "where do we check the password?" and have it open the answer in 
 bp . src/login.ts:40-62 src/session.ts:12
 ```
 
-`bp --skill` prints the instructions for it. To install them for Claude Code:
+Put this line in your `CLAUDE.md` or `AGENTS.md`, so it knows how:
 
-```sh
-mkdir -p ~/.claude/skills/bp && bp --skill > ~/.claude/skills/bp/SKILL.md
 ```
-
-For other agents, put one line in your `AGENTS.md`: "To show me code, use `bp`. Run `bp --skill` to see how."
+To show me code, use `bp`. Run `bp --skill` first to see how.
+```
 
 ## Built with Blood
 

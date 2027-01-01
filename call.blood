@@ -18,7 +18,7 @@ A window that already has the folder open is used again.
   --help                 print this
 "
 
-/// A whole skill file, so `bp --skill > SKILL.md` is all it takes to install it.
+/// Agents run `bp --skill` to read this, so it always fits this version. It's also a whole skill file.
 const SKILL: str = "---
 name: bp
 description: Open files and point at lines in BloodPanel, the text editor on the user's screen. Use it when the user asks to see, show or open code or files, or where something happens, such as \"show me where we check the password\" or \"open the infra files\".
