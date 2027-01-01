@@ -33,7 +33,7 @@ release/linux.sh                                                                
 powershell -ExecutionPolicy Bypass -File release\windows.ps1                      # the installer
 ```
 
-- **Mac:** the certificate (until January 31, 2028) and the `bloodpanel` profile for Apple's check are in the keychain of the owner's Mac. Without `SIGN` and `NOTARY`, the app only runs on the Mac that made it.
+- **Mac:** the certificate (until January 31, 2028) and the `bloodpanel` profile for Apple's check are in the keychain of the owner's Mac. The profile can't be found while its screen is locked. Without `SIGN` and `NOTARY`, the app only runs on the Mac that made it.
 - **Linux:** the downloads need glibc 2.38, which means Ubuntu 24.04, Debian 13, Fedora 39, or later.
 - **Windows:** the installer isn't signed, so Windows shows "Windows protected your PC", and "Run anyway" is behind "More info".
 
