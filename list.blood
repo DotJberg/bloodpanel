@@ -63,7 +63,7 @@ pub fn draw_list(a: App, mut v: ui.View<Msg>, hue: Hues, geo: Geo, width: f32) {
                 picture(mut v, hue, "icon", "arrow.triangle.branch", 14.0, 11.0, rgb(hue.quiet))
                 v.decorative()
             }
-            v.text_box("branch", a.branch, .Fill, .Hug, v.style(ui.Style { color: .Some(rgb(hue.soft)), font: ui.Font.sized(11.5, ui.FACE_REGULAR) }))
+            draw_line_of(mut v, "branch", a.branch, 11.5, hue.soft)
             draw_link(mut v, hue, "settings", "Settings", "gearshape", .None, .Settings(true))
         }
     }
@@ -116,7 +116,7 @@ fn draw_row(a: App, row: Row, ix: u64, picked: bool, mut v: ui.View<Msg>, hue: H
             let path = a.files[i].path
             v.row_ix(ix, row_box(mut v, hue, 0, path == here, picked)) { mut v =>
                 v.on_click(.Open { path: path.clone(), diff: false, geo })
-                draw_path(mut v, hue, a.short(path), hue.name, hue.quiet)
+                draw_path(mut v, hue, a.short(path), hue.name, if picked { hue.soft } else { hue.quiet })
                 v.text("mark", "\u{25CF}", v.style(ui.Style { color: .Some(rgb(hue.text)) }))
             }
         }
@@ -126,7 +126,8 @@ fn draw_row(a: App, row: Row, ix: u64, picked: bool, mut v: ui.View<Msg>, hue: H
                 v.on_click(.Open { path: c.path.clone(), diff: true, geo })
                 if c.path == here || picked { v.describe(ui.SELECTED, "") }
                 let color = letter_color(hue, c.letter)
-                draw_path(mut v, hue, a.short(c.path), if c.letter == "D" { hue.quiet } else { hue.name }, hue.quiet)
+                let faint = if picked { hue.soft } else { hue.quiet }
+                draw_path(mut v, hue, a.short(c.path), if c.letter == "D" { faint } else { hue.name }, faint)
                 v.text("mark", c.letter, v.style(ui.Style { color: .Some(rgb(color)), font: ui.Font.sized(11.5, ui.FACE_SEMIBOLD) }))
             }
         }

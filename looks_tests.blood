@@ -1,0 +1,32 @@
+namespace bloodpanel
+
+/// How bright a color is, from 0 to 1, the way the web's accessibility guidelines work it out.
+fn brightness(hex: u32) -> f64 {
+    let out: f64 = 0.0
+    for (shift, weight) in [(16u32, 0.2126f64), (8u32, 0.7152f64), (0u32, 0.0722f64)] {
+        let c = (hex >> shift & 255).to_f64() / 255.0
+        out += weight * if c <= 0.04045 { c / 12.92 } else { std.f64.pow((c + 0.055) / 1.055, 2.4) }
+    }
+    out
+}
+
+fn contrast(a: u32, b: u32) -> f64 {
+    let (x, y) = (brightness(a), brightness(b))
+    (std.num.max(x, y) + 0.05) / (std.num.min(x, y) + 0.05)
+}
+
+test "text can be read on everything it's drawn on, in both themes" {
+    assert contrast(0xFFFFFF, 0x000000) > 20.99
+    for hue in [DARK, LIGHT] {
+        let code: Vec<u32> = [hue.text, hue.soft, hue.quiet, hue.keyword, hue.string, hue.constant, hue.kind, hue.function, hue.property]
+        let behind: Vec<u32> = [hue.page, hue.add_soft, hue.add_strong, hue.cut_soft, hue.cut_strong, hue.select, hue.hit, hue.mark, hue.mark_here, hue.base, hue.incoming, hue.cell, hue.cell_row]
+        let names: Vec<u32> = [hue.text, hue.name, hue.soft, hue.added, hue.changed, hue.removed, hue.warn, hue.bad]
+        let around: Vec<u32> = [hue.side, hue.bar, hue.hover, hue.here, hue.picked]
+        let pairs: Vec<(u32, u32)> = [(hue.number, hue.page), (hue.add_text, hue.add_strong)]
+        for a in code { for b in behind { pairs.push((a, b)) } }
+        for a in names { for b in around { pairs.push((a, b)) } }
+        for b in [hue.side, hue.bar, hue.hover, hue.here] { pairs.push((hue.quiet, b)) }
+        for b in [hue.button, hue.button_hover, hue.on, hue.tab, hue.problem_bar] { pairs.push((hue.text, b)) }
+        for (a, b) in pairs { if contrast(a, b) < 4.5 { assert "$a on $b, as decimals" == "" } }
+    }
+}

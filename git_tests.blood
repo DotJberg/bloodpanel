@@ -376,7 +376,7 @@ test "dragging the edge of the file list resizes it" {
     assert a.list_w == 340.0
     assert !a.sizing
     a.list_w = 5000.0
-    assert layout(a, 800.0, 400.0, 8.0).geo.w == 320.0
+    assert layout(a, 800.0, 400.0, 8.0).geo.w == MAIN_MIN_W
 }
 
 test "looking closely gives the same answer as Git's own status" {

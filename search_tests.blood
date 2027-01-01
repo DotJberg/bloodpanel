@@ -588,6 +588,50 @@ test "a regex that asks for a line break goes over lines" {
     assert long[0].cut && long[0].text.len() == 400 && long[0].hits == [(0, 400)]
 }
 
+test "the first match of a long line always shows, and the rest are counted" (seed: u64, mut random: std.Tape) {
+    let s = Search { replace: random.pick(2) == 0 }
+    s.field.set("cat")
+    s.with.set(std.text.repeat("dog", random.pick(4)))
+    s.needle = Needle.new("cat", How {})
+    let text = ""
+    for _ in 0..random.pick(60) + 1 { text.push(["cat", "é", "日", "\t", "a longer word ", "x "][random.pick(6)]) }
+    text.push("cat")
+    let found = spots_in("f", text, s.needle, 100, mut false)
+    let p = found[0]
+    let room = 25 + random.pick(215)
+    let (skip, hidden) = s.fit_spot(p, room)
+    let first = columns(p.text, 0, p.hits[0].0, 0)
+    let end = first + 3 + if s.replace { s.with.value.len() } else { 0 }
+    let note = if p.hits.len() > 1 { NOTE_COLS } else { 0 }
+    assert first >= skip && end <= skip + room - note
+    // Nothing moves when it doesn't have to.
+    assert (skip == 0) == (end <= room - note)
+    // The others are counted unless they and what replaces them show whole.
+    let edge = skip + room - if hidden > 0 { NOTE_COLS } else { 0 }
+    let (at, col, cut) = (0u64, 0u64, 0u64)
+    for h in 0..p.hits.len() {
+        col = columns(p.text, at, p.hits[h].1, col) + if s.replace { s.with.value.len() } else { 0 }
+        at = p.hits[h].1
+        if h > 0 && col > edge { cut += 1 }
+    }
+    assert hidden == cut
+}
+
+test "a line says when it has more matches than it can show, and so does a file" {
+    let needle = Needle.new("cat", How {})
+    let line = "cat${std.text.repeat(" ", 1000)}cat"
+    let found = spots_in("f", "$line\ncat cat", needle, 100, mut false)
+    assert found.len() == 2 && found[0].rest && found[0].hits.len() == 1 && !found[1].rest && found[1].hits.len() == 2
+    let s = Search { needle: move needle }
+    s.field.set("cat")
+    s.spots = spots_in("f", std.text.repeat("cat\n", 300), s.needle, FILE_SPOTS, mut false)
+    assert s.said() == "200+ lines in 1 file"
+    s.busy = true
+    s.replace = true
+    s.spots = spots_in("f", std.text.repeat("cat\n", 300), s.needle, 1000, mut false)
+    assert s.said() == "300 lines in 1 file\u{2026}"
+}
+
 test "files and folders to look in" {
     let all: Vec<(str, str, bool)> = [
         ("", "a/b.rs", true), ("*.rs", "a/b.rs", true), ("*.rs", "b.rsx", false), (".rs", "a/b.RS", true), ("src", "a/src/b", true), ("src/", "src/x/b", true)
@@ -645,5 +689,41 @@ test "saving many files goes a few at a time, and closing waits for it" {
         assert a.saving is .None && a.unsaved() == 0
         assert std.text.from_utf8_lossy(std.sys.Fs.read("$dir/8")?) == "yx"
         assert std.text.from_utf8_lossy(std.sys.Fs.read("$dir/9")?) == "x"
+    }
+}
+
+test "search boxes have room in a narrow window, and symbols say what they are" {
+    let main = ui.key("root").child("all").child("body").child("main")
+    for w in [540.0f32, 640.0f32, 1000.0f32] {
+        for folder in [false, true] {
+            let a = App.of(Editor.open("x.txt", "one two one"))
+            a.root = "/f"
+            a.list = true
+            a.search.open = folder
+            a.search.replace = folder
+            a.search.field.set("one")
+            a.files[0].find.replace = true
+            finding(mut a.files[0], "one")
+            let cmds = ui.Cmds.new<Msg>()
+            a.on(.Size { w, h: H, cw: 8.0 }, mut cmds)
+            let scene = ui.Scene.open<Msg>(64, w, H)
+            let shell = ui.FakeShell {}
+            let _ = scene.step_with(a, mut shell, ui.OutlineText {}, draw)
+            let bar = main.child(if folder { "search" } else { "find" })
+            let assert .Some(box) = scene.rect_of(bar.child("query"))
+            assert box.w >= 70.0
+            let keys: Vec<str> = if folder { ["case", "regex", "replace", "close"] } else { ["back", "next", "case", "regex", "replace", "close"] }
+            for key in keys {
+                let id = bar.child(key).child("action")
+                let assert .Some(at) = scene.rect_of(id)
+                assert at.x + at.w <= w
+                scene.input_with(mut a, .Move { x: at.x + 5.0, y: at.y + 5.0 }, draw) { mut a, move msg, move cmds => a.on(move msg, mut cmds); move cmds }
+                let _ = scene.step_with(a, mut shell, ui.OutlineText {}, draw)
+                assert scene.hovered() == id
+                // Right under the symbol, and lined up with its right edge.
+                let assert .Some(tip) = scene.rect_of(ui.key("root").child("tip").child("box"))
+                assert std.f32.abs(tip.x + tip.w - at.x - at.w) < 1.5 && tip.y >= at.y + at.h && tip.y < at.y + at.h + 10.0
+            }
+        }
     }
 }

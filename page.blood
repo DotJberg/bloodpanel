@@ -1073,8 +1073,8 @@ pub fn draw_page(s: Editor, r: Ruler, mut v: ui.View<Msg>, hue: Hues, geo: Geo) 
                     if lo < b.end && hi > b.from && !found { mark_bit(b, text, run.font, r, lo, hi, mut v, left, y, hue.select, .None) }
                     if run.ink is .Box(on) {
                         let box = ui.Rect.new(left + b.x, y + (b.h - 15.0) / 2.0, 15.0, 15.0)
-                        let _ = v.paint_rect(ui.PaintRect { at: box, fill: if on { rgb(0xD01C29) } else { ui.Color.clear() }, radius: 4.0, border_w: if on { 0.0 } else { 1.5 }, border_color: rgb(hue.quiet) })
-                        if on { let _ = v.paint_text("\u{2713}", ui.PaintText { at: box, color: rgb(0xFFFFFF), font: ui.Font.aligned(11.0, ui.FACE_BOLD, .Center) }) }
+                        let _ = v.paint_rect(ui.PaintRect { at: box, fill: if on { rgb(hue.soft) } else { ui.Color.clear() }, radius: 4.0, border_w: if on { 0.0 } else { 1.5 }, border_color: rgb(hue.quiet) })
+                        if on { let _ = v.paint_text("\u{2713}", ui.PaintText { at: box, color: rgb(hue.page), font: ui.Font.aligned(11.0, ui.FACE_BOLD, .Center) }) }
                         continue
                     }
                     if b.high > 0.0 { pictures.push(i) }

@@ -140,7 +140,7 @@ pub fn spots_in(path: str, text: str, needle: Needle, most: u64, mut gave_up: bo
     let fine = needle.each(text, 0) { hit, last =>
         if out.len() > 0 && hit <= stop {
             // Another one on the same line. The rest of a long line isn't shown.
-            if last > to { return if needle.whole { last } else { stop + 1 } }
+            if last > to { out[out.len() - 1].rest = true; return if needle.whole { last } else { stop + 1 } }
             out[out.len() - 1].hits.push((hit - from + shift, last - from + shift))
             return last
         }

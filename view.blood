@@ -10,7 +10,7 @@ const HEADER_H: f32 = 40.0
 pub const TITLE_H: f32 = 32.0
 /// Limits for dragging the edge of the file list.
 const LIST_MIN_W: f32 = 140.0
-const MAIN_MIN_W: f32 = 320.0
+const MAIN_MIN_W: f32 = 400.0
 /// Extra room beside the line numbers for the revert buttons, while changes show.
 const REVERT_W: f32 = 20.0
 /// Below this width the two versions of a file go in one column instead of side by side.
@@ -93,7 +93,7 @@ pub fn draw(a: App, mut v: ui.View<Msg>) {
                 v.col("main", ui.Box { h: .Fill }) { mut v => draw_main(a, mut v, hue, at) }
             }
         }
-        if a.choosing { draw_settings(a, mut v, hue) }
+        if a.choosing { draw_settings(a, mut v, hue) } else { draw_tip(a, mut v, hue, at) }
     }
     if a.choosing { return }
     v.key(.Char { ch: 'b' }, ui.Mods { cmd: true }, .ToggleList)
@@ -205,7 +205,7 @@ fn draw_header(a: App, s: Editor, mut v: ui.View<Msg>, hue: Hues, geo: Geo) {
             }
         }
         if s.diffing || s.hunks.len() > 0 {
-            button(mut v, hue, "diff", if s.diffing { "Hide changes" } else { "Show changes" }, if s.diffing { .On } else { .Plain }, .ToggleDiff(geo))
+            button(mut v, hue, "diff", if s.diffing { "Hide changes" } else { "Show changes" }, .Plain, .ToggleDiff(geo))
         }
         draw_toggles(s, mut v, hue, geo)
     }
@@ -351,7 +351,9 @@ fn draw_selection(b: Buffer, sel: ui.doc.Selection, line: u64, mut v: ui.View<Ms
 }
 
 fn draw_bar(s: Editor, unsaved: u64, mut v: ui.View<Msg>, hue: Hues) {
-    let look = v.style(ui.Style { bg: .Some(rgb(hue.problem_bar)), pad: ui.Insets.xy(PAD, 0.0) })
+    // Saving is nothing to worry about, unlike the rest.
+    let calm = s.bar is .Closing || s.bar is .ClosingTab
+    let look = v.style(ui.Style { bg: .Some(rgb(if calm { hue.bar } else if s.bar is .Changed { hue.mark } else { hue.problem_bar })), pad: ui.Insets.xy(PAD, 0.0) })
     let words = v.style(ui.Style { color: .Some(rgb(hue.text)) })
     v.row("bar", ui.Box { h: .Fixed(BAR_H), align: .Center, gap: 8.0, style: look }) { mut v =>
         let say = match s.bar {

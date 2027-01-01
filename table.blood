@@ -55,10 +55,11 @@ pub fn draw_table(s: Editor, mut v: ui.View<Msg>, hue: Hues, at: Layout) {
                     if row == d.row { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, y, geo.w, ROW_H), fill: rgb(hue.cell_row) }) }
                     for col in lo..hi {
                         let (x, w) = (edges[col] - left, edges[col + 1] - edges[col])
-                        if row == d.row && col == d.col { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y, w, ROW_H), fill: rgb(hue.cell) }) }
+                        let here = row == d.row && col == d.col
+                        if here { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y, w - 1.0, ROW_H), fill: rgb(hue.cell), border_w: 1.0, border_color: rgb(hue.quiet) }) }
                         if d.cell(row, col) is .Some(cell) {
                             if s.has_hits() && s.find.needle.finds(cell.text) {
-                                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y + 1.0, w - 1.0, ROW_H - 2.0), fill: rgb(if row == d.row && col == d.col { hue.hit_here } else { hue.hit }) })
+                                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y + 1.0, w - 1.0, ROW_H - 2.0), fill: rgb(hue.hit), border_w: if here { 2.0 } else { 0.0 }, border_color: rgb(hue.hit_edge) })
                             }
                             let (_, right) = d.wants[col]
                             draw_cell(cell.text, mut v, hue, x + geo.cw, y + drop, (w / geo.cw).to_u64().saturating_sub(2), right && cell.tone is .Number, ink(hue, cell.tone), geo.cw)

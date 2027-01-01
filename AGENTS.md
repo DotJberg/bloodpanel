@@ -21,7 +21,7 @@ blood build bloodpanel.bench.main -o /tmp/bloodpanel-bench && /tmp/bloodpanel-be
 - `data.blood` (no I/O): finding rows in CSV, TSV, JSONL and JSON, moving around tables and records, and laying a record out as a page. `parquet.blood`: our own Parquet reader. `problems.blood`: format errors, and the strip that shows them.
 - `find.blood` (no I/O): finding and replacing text in one file, regexes, and `--goto`. `search.blood` (no I/O): the view that searches the folder and replaces in it. `seek.blood`: the thread that does it.
 - `view.blood` draws the title strip, text and diff and takes raw input. `list.blood` draws the file list, and `table.blood` tables.
-- `looks.blood`: both themes' colors, and the buttons and icons everything shares. `page.blood`: Markdown as a page. `picture.blood`: the pictures on it.
+- `looks.blood`: both themes' colors, and the buttons and icons everything shares. `looks_tests.blood` checks that text has a contrast of at least 4.5:1 on everything it's drawn on, so add new pairs there. `page.blood`: Markdown as a page. `picture.blood`: the pictures on it.
 - `tabs.blood` (no I/O): the tabs. `settings.blood` (no I/O): the settings popup.
 - `disk.blood`: loading, saving, listing folders and the clipboard. `git.blood`: `HEAD`, changed files and the folder watcher. `main.blood`: startup and the window. `bench.blood`: timings.
 - macOS keeps the top 32 points of the window for dragging it, so nothing there can be clicked. That strip (`TITLE_H`) only holds the title, and every button goes below it.
@@ -68,6 +68,9 @@ blood build bloodpanel.bench.main -o /tmp/bloodpanel-bench && /tmp/bloodpanel-be
 - Ticks survive reopening the view, an edit to the file and Undo (`Search.remember`). Losing one would replace a line that someone left out.
 - "Only in" limits a folder search (`globs_in`, `is_wanted`): `src, *.json, !tests`. A name matches a file or folder at any depth, `./src` only at the top, `.rs` means `*.rs`, and `!` leaves something out.
 - While replacing, a folder search lists up to 20,000 lines, and leaves out Parquet.
+- A line in a folder search always shows its first match and what replaces it, starting with … when it has to. `fit_spot` counts the matches that don't fit whole, and the line ends with "2 more", or "2+ more" when `Spot.rest` says there are others past the text it keeps. Totals get a + too when a file has more lines than are listed.
+- In one `ui` node, every `paint_rect` is drawn under every `paint_text`, so a rectangle can't cover text. Draw only the part that should show (`draw_part`).
+- Match case, Regex and Replace are symbols, as in VS Code. `draw_tip` names the one under the pointer. It works out where that is from the widths in the bar, so change both together. In a pane under 560 points (`SCOPES_W`), All, Files and Text move down next to "Only in". The window can't be smaller than 540 x 320.
 - Shortcuts for the whole window go in `draw` and in `window_key`, or the text takes them first.
 - Tests that call `Editor.key` directly skip tables and records. Send a `Msg.Key` instead.
 - Timings from `bench.blood` on the owner's Apple silicon Mac, 1000 x 720 at 2x, three runs each. A 120 Hz frame allows 8.3 ms.
@@ -145,4 +148,5 @@ Blood is pre-alpha and changes often, so don't write it from memory.
 - Prefer the simplest thing that works. No new dependency for something a few lines can do.
 - Logo files are in `assets/logo`. Sizes from 16 to 48 px are separate drawings, so don't scale the large icon down to make them.
 - Colors: red `#E0222F`, off-white `#F4EFEA`, black `#0F0E10`.
+- In the app, a red button is the one main thing to do, and the cursor is red. Removed text and errors have their own reds. What's selected, ticked or switched on is gray, and matches are amber. Keywords in code stay red.
 - This is an independent project. Don't suggest that it is made or endorsed by Anomaly.
