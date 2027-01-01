@@ -27,6 +27,17 @@ sudo apt-get install -y libwayland-dev libxkbcommon-dev libfreetype-dev libharfb
 sudo ldconfig
 ```
 
+On Windows 11, the same commands work in PowerShell or Git Bash once these are installed, all of them without an administrator except Visual Studio:
+
+- Blood, from its own installer.
+- LLVM's `clang` and `lld-link` (23.1.7), on the `PATH` while building. Blood finds the C++ tools and the Windows SDK from Visual Studio 2022 by itself.
+- Inno Setup 6, only for the installer.
+
+```powershell
+blood build -o bloodpanel.exe
+powershell -ExecutionPolicy Bypass -File release\windows.ps1     # makes .blood\release\BloodPanel-windows-x64-setup.exe
+```
+
 - No I/O: `buffer.blood` (text, undo, lines and columns), `changes.blood` (comparing two versions, which row shows what, and conflict markers), `editor.blood` (one open file and its keys), `app.blood` (the window: open files, file list, closing).
 - `data.blood` (no I/O): finding rows in CSV, TSV, JSONL and JSON, moving around tables and records, and laying a record out as a page. `parquet.blood`: our own Parquet reader. `problems.blood`: format errors, and the strip that shows them.
 - `find.blood` (no I/O): finding and replacing text in one file, regexes, and `--goto`. `search.blood` (no I/O): the view that searches the folder and replaces in it. `seek.blood`: the thread that does it.
@@ -36,7 +47,7 @@ sudo ldconfig
 - `tabs.blood` (no I/O): the tabs. `settings.blood` (no I/O): the settings popup.
 - `start.blood` (no I/O): the first screen, and what shows beside the file list while no file is open.
 - `disk.blood`: loading, saving, listing folders and the clipboard. `git.blood`: `HEAD`, changed files and the folder watcher. `main.blood`: startup and the window. `bench.blood`: timings.
-- `system.blood`: what differs between systems. `system_tests.blood` checks it. Everywhere else, keys and labels are written the Mac's way (`⌘`, `mods.cmd`), and `spell`, `mac_key`, `ctrl_and` and `wheel` turn them into what Linux has. A function that only one system has needs `std.os.target() is .MacOs` written out around it, because with `MAC` the other system's program still asks for it. To check the Mac version without a Mac, `blood build --emit ir --target aarch64-apple-darwin -o DIR` compiles it without linking, and its `declare` lines are the outside functions it needs.
+- `release/`: the Windows installer. `system.blood`: what differs between systems. `system_tests.blood` checks it. Everywhere else, keys and labels are written the Mac's way (`⌘`, `mods.cmd`), and `spell`, `mac_key`, `ctrl_and` and `wheel` turn them into what Linux and Windows have. A function that only one system has needs `std.os.target() is .MacOs` written out around it, because with `MAC` the other system's program still asks for it. To check the Mac version without a Mac, `blood build --emit ir --target aarch64-apple-darwin -o DIR` compiles it without linking, and its `declare` lines are the outside functions it needs.
 - On the Mac, macOS keeps the top 32 points of the window for dragging it, so nothing there can be clicked. That strip (`TITLE_H`) only holds the title, which is the file's path (`App.title`), cut at the start when it's long. Every button goes below it.
 - The file list has two tabs, Files and Changes. Changes groups what Git reports, and opening a file from it shows the text with its diff.
 - Settings (Cmd+, or the button under the file list) holds the theme, which follows macOS unless someone chooses one, and whether pages show pictures from the web. Both are saved, with the text size, in `~/Library/Application Support/BloodPanel/settings.json`. Set `HOME` to another folder when testing, so the owner's settings stay as they are.
@@ -58,6 +69,16 @@ sudo ldconfig
 - `ui.desktop` does nothing on Linux (Blood 0.0.28). `zenity` or `kdialog` asks for a file or a folder, on a thread of its own, and `xdg-open` opens links.
 - GNOME gives Wayland windows no title bar, and `ui` can't draw or drag its own, so there BloodPanel goes through X11 (`choose_display`). Everywhere else it uses Wayland when there is one.
 - glibc gives memory over 32 MB back after every edit, which made each key take 53 ms in an 83 MB file. `keep_memory` raises that to 512 MB, and it takes 10 ms. It has to run just before the window opens, because Blood sets its own limit until there are threads.
+- Inside the app every path has forward slashes, on Windows too. `slashed` turns what comes in from Windows around, and `native` writes a path the Windows way to show it or hand it over. A whole drive is `C:`, which means something else to Windows, so give folders to the system through `folder_at`. `full_path` also finds the real upper and lower case, because Windows opens a file under any.
+- The Windows settings are in `%APPDATA%\BloodPanel`, and the theme follows `AppsUseLightTheme`. When testing, set `APPDATA` and `USERPROFILE` to other folders.
+- On Windows the program belongs to no console, so none opens with it. `find_terminal` joins the one it was started from to show an error there.
+- On Windows, saving writes a new file next to the old one and has `ReplaceFileW` swap them, which keeps permissions, attributes and streams. Hard links, and files that another program holds open, are written in place. Making a symlink there needs an administrator or Developer Mode, so tests use `linked_to` and go on without.
+- With `core.autocrlf`, Git status lists files that only differ in line endings. `drop_endings` leaves those out on Windows, whatever the setting is.
+- A page can only name pictures and files on its own drive or share on Windows (`on_drive`), because Windows sends the person's login along to any computer that it asks for a file.
+- Windows' file dialog can't choose files and folders at once, so Ctrl+O is for files and Ctrl+Shift+O for folders, as on Linux.
+- `package.blood` links `libvcruntime`, because a new Windows doesn't have `VCRUNTIME140.dll`. Everything else the program needs comes with Windows 10 and 11.
+- Blood builds for processors with AVX2 unless told otherwise, and crashes on others. `release/windows.ps1` sets `BLOOD_CPU=generic`, which was as fast in every timing below.
+- The installer (`release/windows.iss`) is for one person, adds its folder to their `PATH`, and refuses to run while BloodPanel is open, so nobody loses an edit. Settings stay when it's uninstalled. It isn't signed, so a downloaded one shows "Windows protected your PC", and "Run anyway" is behind "More info".
 - What `ui` can't do on Linux yet: scroll sideways with a touchpad, screen readers, and typing Chinese, Japanese or Korean with an input method on Wayland.
 - Every item in the menu bar presses its own shortcut, so menus and keys can't differ. A test checks that each one does something. `menu.blood` talks to Objective-C's library directly, because Blood 0.0.28 refuses its `objc` package in other projects.
 - Cmd+O asks for a file or a folder (`App.pick`, with `ui.desktop.open_files`, which only macOS can do for both at once). A folder takes over a window with nothing open. Otherwise it gets its own window, which is another process (`another`), so `App.root` is only ever set once.
@@ -147,6 +168,19 @@ On Linux (Ubuntu 26.04, AMD Renoir laptop chip with its built-in graphics, 14 GB
 
 About 85 ms of each first frame is there for the smallest file too. Going to the next record takes 1.6-1.7 ms. The same two folder searches take 18-20 ms and 63-67 ms, after 10 ms to list the files.
 
+On Windows 11 (Ryzen 7 7700X, RTX 3060 Ti, 32 GB), 1000 x 720 at 2x, three runs each, with generated files:
+
+| File | First frame | Scroll, median | Scroll, 99th percentile | Typing at the top, median | Typing, 99th percentile |
+|---|---|---|---|---|---|
+| Rust, 102,000 lines, 2.2 MB | 75-76 ms | 1.6 ms | 1.7-1.8 ms | 1.9 ms | 2.1-2.3 ms |
+| The same, with 34,000 changes showing | 84-86 ms | 2.4 ms | 2.6-2.7 ms | 3.6-4.1 ms | 4.5-4.6 ms |
+| JSONL, 20,000 lines, 82 MB | 128-133 ms | 2.3 ms | 2.5 ms | 14 ms | 15-19 ms |
+| CSV table, 700,000 rows, 66 MB | 154-161 ms | 2.0-2.1 ms | 2.2 ms | | |
+| Markdown page, 220 KB | 85-87 ms | 1.7 ms | 1.8-1.9 ms | | |
+| Markdown page, 3.9 MB | 147-154 ms | 1.7 ms | 1.9 ms | | |
+
+The first start of a new build takes 325-366 ms. Going to the next record takes 2.0 ms. The same two folder searches (8,299 files) take 130-149 ms and 168-177 ms, after 42-68 ms to list the files, and 1.1 s the very first time.
+
 These are times inside the process, drawn offscreen, so they leave out process launch and the display.
 
 ## Product rules
@@ -158,7 +192,7 @@ These are times inside the process, drawn offscreen, so they leave out process l
 - Speed is the main feature: startup, scrolling and search. Measure before claiming a number, and record how it was measured.
 - Every text file opens. Unsupported languages show as plain text, never as an error.
 - Only write to a file when the user saves it. Never lose unsaved edits, and never silently overwrite a file that changed on disk. Never change Git state.
-- macOS on Apple silicon first, then Windows and Linux. It works on Linux, but isn't packaged there yet. Blood's Windows support is experimental. No mobile versions. Build the features first, then settle the looks, then work on other platforms.
+- macOS on Apple silicon first, then Windows and Linux. It works on Linux, but isn't packaged there yet, and on Windows, with an installer. Blood's Windows support is experimental. No mobile versions. Build the features first, then settle the looks, then work on other platforms.
 - It is a standard desktop app, installed like VS Code: a normal download or a Homebrew cask, which also adds the `bloodpanel` command. Not in the Mac App Store.
 
 ## Build order
