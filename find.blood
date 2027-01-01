@@ -1,4 +1,4 @@
-/// Finding text in one file, and the bar that does it. In a table or a record this looks through
+/// Finding and replacing text in one file, and the bar that does it. In a table or a record this looks through
 /// the file's text and goes to the cell or record that holds the match. No I/O.
 namespace bloodpanel
 
@@ -9,32 +9,155 @@ pub struct Find {
     pub open: bool = false
     pub field: ui.TextField = ui.TextField {}
     pub cased: bool = false
-    /// Where each match starts and ends, in order.
+    /// Where each match starts and ends, in order. For Parquet, its row and column.
     pub hits: Vec<(u64, u64)> = []
     /// The match last gone to.
     pub at: u64 = 0
     /// What `hits` was made from.
     made: Option<(u64, str)> = .None
+    /// Finds what was typed in a cell or on a record's page.
+    pub needle: Needle = Needle { word: "", cased: false, json: false }
     /// Scroll to the match once its record has been laid out.
     pub land: bool = false
+    /// The row for replacing is showing.
+    pub replace: bool = false
+    pub with: ui.TextField = ui.TextField {}
+    /// How many were just replaced, and the version of the text that made.
+    pub did: Option<(u64, u64)> = .None
+    /// Parquet is searched in the background: whether to send the question, its number, whether
+    /// more answers are coming, and whether to go to the first match that turns up.
+    pub send: bool = false
+    pub id: u64 = 0
+    pub busy: bool = false
+    pub want: bool = false
 }
 
 /// A spot to open a file at, counting from 0, with the text that was searched for to get there.
 pub struct Goto { pub line: u64, pub col: u64 = 0, pub word: str = "", pub cased: bool = false }
 
-/// Where `word` next starts at or after `from`.
-// ponytail: only A to Z match in either case, use `regex` if people search for accented words in the wrong one
-pub fn seek_word(text: str, word: str, cased: bool, from: u64) -> Option<u64> {
-    if cased { try std.text.find_from(text, word, from) } else { try std.text.find_fold_from(text, word, from) }
+/// Text to look for, ready to be looked for many times.
+pub struct Needle {
+    word: str
+    cased: bool
+    /// Characters can be written as \u00e9, the way JSON does.
+    json: bool
+    /// The part before the first character that isn't ASCII. `chars` is empty when that's all of it.
+    head: str = ""
+    chars: Vec<u32> = []
+    /// The bytes that a match can start with, when there's no `head`.
+    leads: Vec<u8> = []
 }
 
-fn hits_in(text: str, word: str, cased: bool, from: u64) -> Vec<(u64, u64)> {
-    let out: Vec<(u64, u64)> = []
-    if word == "" { return out }
+/// How characters compare when case doesn't matter: É is é, and Σ, σ and ς are all the same.
+fn folded(c: std.text.Char, cased: bool) -> u32 { if cased { c } else { std.text.fold_char(c) } }
+
+/// Takes a millisecond or so when the word starts with a letter like é, so keep it.
+pub fn Needle.new(word: str, cased: bool) -> Needle { needle_of(word, cased, false) }
+
+/// Also finds characters that JSON spells out.
+pub fn Needle.for_json(word: str, cased: bool) -> Needle { needle_of(word, cased, true) }
+
+priv fn needle_of(word: str, cased: bool, json: bool) -> Needle {
+    let n = Needle { word: word.clone(), cased, json }
+    let plain = std.bytes.find_non_ascii(word, 0, word.len())
+    n.head = word[0..plain].clone()
+    if plain == word.len() { return n }
+    let at: u64 = 0
+    while at < word.len() {
+        let d = std.text.decode_char(word, at)
+        n.chars.push(folded(d.c, cased))
+        at += d.len
+    }
+    if plain > 0 { return n }
+    if json { n.leads.push('\\') }
+    // Chinese, Japanese, Korean and emoji have no case.
+    let first = std.text.decode_char(word, 0).c
+    if cased || first >= 0x1E944 || (first >= 0x2E80 && first < 0xA640) || (first >= 0xAC00 && first < 0xFB00) { n.leads.push(word.byte(0)); return n }
+    // Every character that is the same letter, which can start with different bytes.
+    for c in 0x80u32..0x1E944 {
+        if c >= 0xD800 && c <= 0xDFFF { continue }
+        if folded(std.text.Char(c), false) != n.chars[0] { continue }
+        let lead = std.text.from_scalar(c).byte(0)
+        if !n.leads.contains(lead) { n.leads.push(lead) }
+    }
+    n
+}
+
+/// The next match at or after byte `from`: where it starts and ends. In another case it can be
+/// longer or shorter than what was asked for.
+pub fn Needle.seek(n: Needle, text: str, from: u64) -> Option<(u64, u64)> {
+    if n.word == "" { return .None }
     let at = from
-    while out.len() < MOST_HITS && seek_word(text, word, cased, at) is .Some(hit) {
-        at = hit + word.len()
-        out.push((hit, at))
+    loop {
+        let hit: Option<u64> = if n.head == "" { n.seek_lead(text, at) } else if n.cased { try std.text.find_from(text, n.head, at) } else { try std.text.find_fold_from(text, n.head, at) }
+        let .Some(start) = hit else { return .None }
+        if n.chars.is_empty() { return .Some((start, start + n.head.len())) }
+        if n.ends(text, start) is .Some(end) { return .Some((start, end)) }
+        at = start + 1
+    }
+}
+
+fn Needle.seek_lead(n: Needle, text: str, from: u64) -> Option<u64> {
+    if from >= text.len() { return .None }
+    let end = text.len()
+    let l: [u8] = n.leads
+    let at = from
+    if l.len == 1 { at = std.bytes.find_byte(text, from, end, l[0]) }
+    else if l.len == 2 { at = std.bytes.find_byte2(text, from, end, l[0], l[1]) }
+    else if l.len == 3 { at = std.bytes.find_byte3(text, from, end, l[0], l[1], l[2]) }
+    else { while at < end && !n.leads.contains(text.byte(at)) { at += 1 } }
+    if at < end { .Some(at) } else { .None }
+}
+
+/// Where the match that starts at `start` ends, if there is one.
+fn Needle.ends(n: Needle, text: str, start: u64) -> Option<u64> {
+    let at = start
+    for want in n.chars {
+        if at >= text.len() { return .None }
+        if n.json && text.byte(at) == '\\' && escaped_char(text, at) is .Some((c, next)) {
+            if folded(c, n.cased) != want { return .None }
+            at = next
+            continue
+        }
+        let d = std.text.decode_char(text, at)
+        if folded(d.c, n.cased) != want { return .None }
+        at += d.len
+    }
+    .Some(at)
+}
+
+fn hex4(text: str, at: u64) -> Option<u32> {
+    if at + 6 > text.len() || text.byte(at) != '\\' || text.byte(at + 1) != 'u' { return .None }
+    let n: u32 = 0
+    for i in at + 2..at + 6 {
+        let b = std.text.ascii_lower(text.byte(i))
+        if b >= '0' && b <= '9' { n = n * 16 + (b - '0').to_u32() }
+        else if b >= 'a' && b <= 'f' { n = n * 16 + (b - 'a').to_u32() + 10 }
+        else { return .None }
+    }
+    .Some(n)
+}
+
+/// The character written as \u00e9 at byte `at` of some JSON, and where the text goes on.
+fn escaped_char(text: str, at: u64) -> Option<(std.text.Char, u64)> {
+    // After an odd number of backslashes this one is just a backslash.
+    let k = at
+    while k > 0 && text.byte(k - 1) == '\\' { k -= 1 }
+    if (at - k) % 2 == 1 { return .None }
+    let .Some(n) = hex4(text, at) else { return .None }
+    if n < 0xD800 || n > 0xDFFF { return .Some((std.text.Char(n), at + 6)) }
+    // Emoji and the like take two.
+    let .Some(low) = hex4(text, at + 6) else { return .None }
+    if n > 0xDBFF || low < 0xDC00 || low > 0xDFFF { return .None }
+    .Some((std.text.Char(0x10000 + (n - 0xD800) * 1024 + (low - 0xDC00)), at + 12))
+}
+
+fn hits_in(text: str, needle: Needle, from: u64) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    let at = from
+    while out.len() < MOST_HITS && needle.seek(text, at) is .Some(hit) {
+        at = hit.1
+        out.push(hit)
     }
     out
 }
@@ -50,11 +173,14 @@ pub fn first_hit(hits: [(u64, u64)], at: u64) -> u64 {
 }
 
 /// What to look for in the text, which can spell it differently than a table or a record does.
-// ponytail: JSON that writes é as \u00e9 isn't found in a record, decode each one if that comes up
 fn Editor.find_word(s: Editor) -> str {
     let word = s.find.field.value
     if s.data.view == .Text { return word.clone() }
-    if s.data.is_table() { return word.replace("\"", "\"\"") }
+    if s.data.source is .Delimited(_) { return word.replace("\"", "\"\"") }
+    json_word(word)
+}
+
+pub fn json_word(word: str) -> str {
     let out = std.bytes.Bytes.new()
     std.json.push_str(mut out, word)
     let json = out.into_str_lossy()
@@ -68,9 +194,19 @@ pub fn Editor.find_all(mut s: Editor) {
     let word = s.find_word()
     let made = (s.buf.rev(), "${s.find.cased}${s.data.view == .Text}$word")
     if s.find.made == .Some(made.clone()) { return }
+    if s.find.needle.word != s.find.field.value || s.find.needle.cased != s.find.cased { s.find.needle = Needle.new(s.find.field.value, s.find.cased) }
+    if s.data.source is .Parquet(_) {
+        s.find.hits.clear()
+        s.find.made = .Some(move made)
+        s.find.busy = word != ""
+        s.find.send = true
+        return
+    }
     // Column names aren't part of any row.
     let from = if s.data.view == .Text { 0 } else if s.data.rows.is_empty() { s.buf.len() } else { s.data.rows[0].0 }
-    s.find.hits = hits_in(s.buf.text(), word, s.find.cased, from)
+    s.find.hits = if s.data.view == .Text { hits_in(s.buf.text(), s.find.needle, from) }
+        else if s.data.is_table() { hits_in(s.buf.text(), Needle.new(word, s.find.cased), from) }
+        else { hits_in(s.buf.text(), Needle.for_json(word, s.find.cased), from) }
     s.find.made = .Some(move made)
 }
 
@@ -86,10 +222,30 @@ fn Editor.find_here(s: Editor) -> (u64, bool) {
         let i = first_hit(hits, s.sel.start())
         return (i, i < hits.len() && hits[i] == (s.sel.start(), s.sel.end()))
     }
-    if s.data.rows.is_empty() { return (0, false) }
+    if s.data.count == 0 { return (0, false) }
     let at = s.find.at
-    if at < hits.len() && s.data.row_at(hits[at].0) == s.data.row && (s.data.view == .Record || s.col_at(hits[at].0) == s.data.col) { return (at, true) }
-    (first_hit(hits, s.data.rows[s.data.row].0), false)
+    if at < hits.len() {
+        let (row, col) = s.hit_cell(at)
+        if row == s.data.row && (s.data.view == .Record || col == s.data.col) { return (at, true) }
+    }
+    (s.hit_from(s.data.row, if s.data.view == .Table { s.data.col } else { 0 }), false)
+}
+
+/// The row and column a match is in.
+fn Editor.hit_cell(s: Editor, i: u64) -> (u64, u64) {
+    let hit = s.find.hits[i]
+    if s.data.source is .Parquet(_) { hit } else { (s.data.row_at(hit.0), s.col_at(hit.0)) }
+}
+
+/// The first match in a cell, or else the next one after it.
+fn Editor.hit_from(s: Editor, row: u64, col: u64) -> u64 {
+    let (lo, hi) = (0u64, s.find.hits.len())
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        let (r, c) = s.hit_cell(mid)
+        if r < row || (r == row && c < col) { lo = mid + 1 } else { hi = mid }
+    }
+    lo
 }
 
 /// The column of a table's text that byte `at` is in.
@@ -106,10 +262,10 @@ fn Editor.col_at(s: Editor, at: u64) -> u64 {
 
 fn Editor.show_hit(mut s: Editor, i: u64, geo: Geo) {
     s.find.at = i
-    let (from, end) = s.find.hits[i]
-    if s.data.view == .Text { s.show_range(from, end, geo); return }
-    if s.data.view == .Table { s.data.col = s.col_at(from) }
-    s.go(s.data.row_at(from), geo)
+    if s.data.view == .Text { let (from, end) = s.find.hits[i]; s.show_range(from, end, geo); return }
+    let (row, col) = s.hit_cell(i)
+    if s.data.view == .Table { s.data.col = col }
+    s.go(row, geo)
     s.find.land = true
 }
 
@@ -129,21 +285,95 @@ fn Editor.show_range(mut s: Editor, from: u64, end: u64, geo: Geo) {
 pub fn Editor.find_step(mut s: Editor, back: bool, geo: Geo) {
     s.find_all()
     let n = s.find.hits.len()
-    if n == 0 { return }
+    if n == 0 { s.find.want = s.find.busy; return }
     let (i, on) = s.find_here()
+    if s.data.view == .Table {
+        // A cell can match many times over, but there's only one place to go.
+        let (row, col) = (s.data.row, s.data.col)
+        s.show_hit((if back { s.hit_from(row, col) + n - 1 } else { s.hit_from(row, if on { col + 1 } else { col }) }) % n, geo)
+        return
+    }
     s.show_hit(if back { (i + n - 1) % n } else if on { (i + 1) % n } else { i % n }, geo)
+}
+
+/// Takes some of the matches the background worker found in a Parquet file.
+pub fn Editor.take_cells(mut s: Editor, move news: Answer, geo: Geo) {
+    if news.id != s.find.id || !s.find.open { return }
+    s.find.hits.append_move(move news.cells)
+    s.find.busy = !news.done
+    let n = s.find.hits.len()
+    if !s.find.want || (n == 0 && !news.done) { return }
+    if n > 0 {
+        let i = s.hit_from(s.data.row, if s.data.view == .Table { s.data.col } else { 0 })
+        // It may still turn up further down.
+        if i == n && !news.done { return }
+        s.show_hit(i % n, geo)
+    }
+    s.find.want = false
+}
+
+// Replacing.
+
+/// Replaces the match that's selected and goes to the next one. Only goes there when none is.
+fn Editor.replace_one(mut s: Editor, geo: Geo) {
+    s.find_all()
+    let (i, on) = s.find_here()
+    if !on { s.find_step(false, geo); return }
+    let (from, end) = s.find.hits[i]
+    let with = s.find.with.value.clone()
+    s.buf.end_step()
+    s.edit(ui.doc.Selection { anchor: from, caret: end }, with, .Other)
+    if s.locked is .Some(_) { return }
+    s.move_to(from + with.len(), false)
+    s.find_all()
+    // What was just put in doesn't count, even if it matches.
+    let next = first_hit(s.find.hits, from + with.len())
+    while next < s.find.hits.len() && s.find.hits[next].0 < from + with.len() { next += 1 }
+    let n = s.find.hits.len()
+    if n > 0 { s.show_hit(next % n, geo) } else { s.reveal(geo) }
+}
+
+/// Replaces every match as one undo step, and stays where it is.
+fn Editor.replace_all(mut s: Editor, geo: Geo) {
+    if s.locked is .Some(why) { s.bar = .Note(why.clone()); return }
+    let needle = Needle.new(s.find.field.value, s.find.cased)
+    let with = s.find.with.value.clone()
+    let (out, count, at) = ("", 0u64, 0u64)
+    let first: Option<u64> = .None
+    // `caret` moves along with the text around it.
+    let (caret, here) = (s.sel.caret, s.sel.caret)
+    while needle.seek(s.buf.text(), at) is .Some((from, end)) {
+        if first is .None { first = .Some(from) } else { out.push(s.buf.text()[at..from]) }
+        out.push(with)
+        if end <= here { caret = caret + with.len() - (end - from) } else if from < here { caret = caret - (here - from) }
+        at = end
+        count += 1
+    }
+    let .Some(start) = first else { return }
+    // Undo forgets an edit bigger than this, and this one shouldn't be impossible to take back.
+    if at - start + out.len() > HISTORY_BYTES {
+        s.bar = .Note("That's too much text to replace in one go, because it couldn't be undone.")
+        return
+    }
+    s.on_old = false
+    s.buf.end_step()
+    s.edit(ui.doc.Selection { anchor: start, caret: at }, out, .Other)
+    s.move_to(caret, false)
+    s.goal = .None
+    s.find.did = .Some((s.buf.rev(), count))
+    s.clamp(geo)
 }
 
 /// Marks the matches in the record on screen, and scrolls to the one just gone to.
 pub fn Editor.find_in_page(mut s: Editor, geo: Geo) {
     if s.data.view != .Record || s.data.page.is_empty() { return }
-    let word = if s.find.open { s.find.field.value.clone() } else { "" }
+    let word = if s.find.open { s.find.needle.word.clone() } else { "" }
     let made: Option<(u64, str)> = .Some((s.data.page[0].buf.rev(), "${s.find.cased}$word"))
     if s.data.page[0].find.made != made {
         s.data.page[0].find.made = move made
         let all = ui.doc.Selection { anchor: 0, caret: s.data.page[0].buf.len() }
         // A match can go on past a line break that isn't in the value.
-        let hits = hits_in(s.data.page[0].taken(all), word, s.find.cased, 0)
+        let hits = if word == "" { [] } else { hits_in(s.data.page[0].taken(all), s.find.needle, 0) }
         let (next, added) = (0u64, 0u64)
         for i in 0..hits.len() {
             let soft = s.data.page[0].soft
@@ -157,12 +387,11 @@ pub fn Editor.find_in_page(mut s: Editor, geo: Geo) {
     if !std.mem.replace(mut s.find.land, false) || s.find.at >= s.find.hits.len() { return }
     let n = s.data.page[0].find.hits.len()
     if n == 0 { return }
-    let first = first_hit(s.find.hits, s.data.rows[s.data.row].0)
+    let (row, col) = s.hit_cell(s.find.at)
+    let first = s.hit_from(row, if s.data.is_table() { col } else { 0 })
     let skip: u64 = 0
     if s.data.is_table() {
         // Column names are on the page too, so count from the start of the value instead.
-        let col = s.col_at(s.find.hits[s.find.at].0)
-        while first < s.find.at && s.col_at(s.find.hits[first].0) != col { first += 1 }
         if col < s.data.tops.len() { skip = first_hit(s.data.page[0].find.hits, s.data.tops[col] + s.data.names[col].len()) }
     }
     let (from, end) = s.data.page[0].find.hits[std.num.min(skip + s.find.at.saturating_sub(first), n - 1)]
@@ -171,7 +400,17 @@ pub fn Editor.find_in_page(mut s: Editor, geo: Geo) {
 
 /// Opens the file at a spot. Tables and JSONL go to the row that holds it.
 pub fn Editor.goto(mut s: Editor, to: Goto, geo: Geo) {
-    if s.data.source is .Parquet(_) { s.go(to.line, geo); return }
+    if s.data.source is .Parquet(_) {
+        if to.word != "" {
+            s.data.col = to.col
+            s.find.field.set(to.word)
+            s.find.cased = to.cased
+            s.find.open = true
+            s.find.want = true
+        }
+        s.go(to.line, geo)
+        return
+    }
     let line = std.num.min(to.line, s.buf.lines() - 1)
     let at = s.buf.starts[line]
     let end = s.buf.line_end(line)
@@ -223,6 +462,20 @@ pub fn Editor.find_on(mut s: Editor, msg: Msg, mut cmds: ui.Cmds<Msg>) -> bool {
             s.find.open = true
             s.find_step(back, geo)
         }
+        .ReplaceOpen(geo) => {
+            if s.find.open && s.find.replace && s.data.view == .Text { s.find.replace = false; cmds.focus(FIND()); return true }
+            if s.locked is .Some(why) { s.bar = .Note(why.clone()); return true }
+            if s.data.view != .Text { s.show_as(.Text, geo) }
+            if !s.find.open { let _ = s.find_on(.FindOpen, mut cmds) }
+            s.find.replace = true
+            cmds.focus(if s.find.field.value == "" { FIND() } else { REPLACE() })
+        }
+        .ReplaceEdit(change) => { let _ = s.find.with.apply_change(change) }
+        .Replace { all, geo } => {
+            if s.data.view != .Text || s.find.field.value == "" { return true }
+            if all { s.replace_all(geo) } else { s.replace_one(geo) }
+            cmds.focus(REPLACE())
+        }
         _ => return false
     }
     true
@@ -230,6 +483,8 @@ pub fn Editor.find_on(mut s: Editor, msg: Msg, mut cmds: ui.Cmds<Msg>) -> bool {
 
 pub fn Editor.find_close(mut s: Editor) {
     s.find.open = false
+    s.find.busy = false
+    s.find.want = false
     s.find.hits.clear()
     s.find.made = .None
 }
@@ -238,12 +493,19 @@ pub fn Editor.find_close(mut s: Editor) {
 fn Editor.find_again(mut s: Editor, geo: Geo) {
     s.find_all()
     let n = s.find.hits.len()
-    if n > 0 { s.show_hit(s.find_here().0 % n, geo) }
+    if n > 0 { s.show_hit(s.find_here().0 % n, geo) } else { s.find.want = s.find.busy }
 }
 
 // Drawing it.
 
 pub const FIND_H: f32 = 44.0
+
+pub fn REPLACE() -> ui.Id { ui.key("root").child("main").child("replace").child("query") }
+
+/// Height of the bar, with its second row when that shows.
+pub fn Editor.find_h(s: Editor) -> f32 {
+    if !s.find.open { 0.0 } else if s.find.replace && s.data.view == .Text { FIND_H * 2.0 } else { FIND_H }
+}
 
 pub fn FIND() -> ui.Id { ui.key("root").child("main").child("find").child("query") }
 
@@ -251,14 +513,16 @@ pub fn draw_find(s: Editor, mut v: ui.View<Msg>, geo: Geo) {
     let look = v.style(ui.Style { bg: .Some(rgb(0x1D1A1E)), pad: ui.Insets.xy(PAD, 0.0), clip_children: true })
     let small = ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }
     let n = s.find.hits.len()
-    let many = "${grouped(n)}${if n == MOST_HITS { "+" } else { "" }}"
+    let many = "${grouped(n)}${if n >= MOST_HITS { "+" } else if s.find.busy { "\u{2026}" } else { "" }}"
+    let did: Option<u64> = if s.find.did is .Some((rev, count)) && rev == s.buf.rev() { .Some(count) } else { .None }
     let (i, on) = s.find_here()
-    let say = if s.data.source is .Parquet(_) { "Parquet files can't be searched yet" }
-        else if s.find.field.value == "" { "" }
+    let say = if s.find.field.value == "" { "" }
+        else if did is .Some(count) { "Replaced ${grouped(count)}" }
+        else if n == 0 && s.find.busy { "Searching\u{2026}" }
         else if n == 0 { "No matches" }
         else if on { "${grouped(i + 1)} of $many" }
         else { "$many ${if n == 1 { "match" } else { "matches" }}" }
-    let words = v.style(ui.Style { color: .Some(rgb(if n == 0 { 0xE6B673 } else { 0xB8B0AA })) })
+    let words = v.style(ui.Style { color: .Some(rgb(if n == 0 && did is .None && !s.find.busy { 0xE6B673 } else { 0xB8B0AA })) })
     v.row("find", ui.Box { h: .Fixed(FIND_H), align: .Center, gap: 8.0, style: look }) { mut v =>
         draw_query(mut v, "Find in this file", s.find.field) { move change => .FindEdit { change: move change, geo } }
         v.on_key(.Enter, ui.Mods {}, .FindStep { back: false, geo })
@@ -270,7 +534,17 @@ pub fn draw_find(s: Editor, mut v: ui.View<Msg>, geo: Geo) {
         ui.kit.button(mut v, "back", "Previous", small, .Dark, .FindStep { back: true, geo })
         ui.kit.button(mut v, "next", "Next", small, .Dark, .FindStep { back: false, geo })
         ui.kit.button(mut v, "case", "Match case", ui.kit.ButtonStyle { kind: if s.find.cased { .Secondary } else { .Ghost }, size: .Sm }, .Dark, .FindCase(geo))
+        if s.locked is .None { ui.kit.button(mut v, "replace", "Replace", ui.kit.ButtonStyle { kind: if s.find_h() > FIND_H { .Secondary } else { .Ghost }, size: .Sm }, .Dark, .ReplaceOpen(geo)) }
         ui.kit.button(mut v, "close", "Close", small, .Dark, .FindClose)
+    }
+    if s.find_h() <= FIND_H { return }
+    v.row("replace", ui.Box { h: .Fixed(FIND_H), align: .Center, gap: 8.0, style: look }) { mut v =>
+        draw_query(mut v, "Replace with", s.find.with) { move change => .ReplaceEdit(move change) }
+        v.on_key(.Enter, ui.Mods {}, .Replace { all: false, geo })
+        v.on_key(.Enter, ui.Mods { cmd: true }, .Replace { all: true, geo })
+        v.on_key(.Escape, ui.Mods {}, .FindClose)
+        ui.kit.button(mut v, "one", "Replace", ui.kit.ButtonStyle { size: .Sm }, .Dark, .Replace { all: false, geo })
+        ui.kit.button(mut v, "all", "Replace all", ui.kit.ButtonStyle { size: .Sm }, .Dark, .Replace { all: true, geo })
     }
 }
 

@@ -126,8 +126,10 @@ test "searching a folder finds lines, minds .gitignore and uses unsaved edits" {
         let files = files_under(dir)
         files.sort()
         assert files == [".gitignore", "a", "binary", "open", "sub/b"]
+        let asks: std.sync.Channel<Ask> = std.sync.Channel.unbounded()
+        defer std.sync.Channel.release(move asks)
         let ask = Ask { id: 1, query: "needle", cased: false, scope: .All, fresh: true, edited: [("open", "a needle here")] }
-        let found = search_files(dir, files, ask)
+        let found = search_files(dir, files, ask, asks)
         let said = ""
         for p in found.spots {
             assert std.text.lower(p.text[p.from..p.end]) == "needle"
@@ -177,15 +179,158 @@ test "every line with a match is listed once, where it really is" (seed: u64, mu
     let text = ""
     for _ in 0..random.pick(40) { text.push(parts[random.pick(parts.len())]) }
     let b = Buffer.new(text.clone(), "")
-    let found = spots_in("f", text, "ab", false)
+    let needle = Needle.new("ab", false)
+    let found = spots_in("f", text, needle)
     let next: u64 = 0
     for line in 0..b.lines() {
         let whole = b.text()[b.starts[line]..b.line_end(line)]
-        let .Some(at) = seek_word(whole, "ab", false, 0) else { continue }
+        let .Some((at, _)) = needle.seek(whole, 0) else { continue }
         assert found[next].line == line
         assert found[next].col == std.text.char_count(whole[0..at])
         assert std.text.lower(found[next].text[found[next].from..found[next].end]) == "ab"
         next += 1
     }
     assert next == found.len()
+}
+
+priv fn hits_of(text: str, word: str, cased: bool, json: bool) -> Vec<str> {
+    let out: Vec<str> = []
+    for (from, end) in hits_in(text, if json { Needle.for_json(word, cased) } else { Needle.new(word, cased) }, 0) { out.push(text[from..end].clone()) }
+    out
+}
+
+test "upper and lower case match in every alphabet" {
+    assert hits_of("\u{C9}t\u{E9} \u{E9}T\u{C9} ete", "\u{E9}t\u{E9}", false, false) == ["\u{C9}t\u{E9}", "\u{E9}T\u{C9}"]
+    assert hits_of("\u{C9}t\u{E9} \u{E9}t\u{E9}", "\u{E9}t\u{E9}", true, false) == ["\u{E9}t\u{E9}"]
+    assert hits_of("CAF\u{C9} caf\u{E9} cafe", "caf\u{E9}", false, false).len() == 2
+    // Greek has two small sigmas, and the capital sharp s is longer than the small one.
+    assert hits_of("\u{3A3}\u{3C3}\u{3C2}", "\u{3C2}", false, false).len() == 3
+    assert hits_of("\u{1E9E} \u{DF}", "\u{DF}", false, false) == ["\u{1E9E}", "\u{DF}"]
+    assert hits_of("\u{41F}\u{420}\u{418}\u{412}\u{415}\u{422} \u{43F}\u{440}\u{438}\u{432}\u{435}\u{442}", "\u{43F}\u{440}\u{438}\u{432}\u{435}\u{442}", false, false).len() == 2
+}
+
+test "characters that JSON spells out are found" {
+    assert hits_of("caf\\u00e9 CAF\\u00C9 caf\u{E9}", "caf\u{E9}", false, true).len() == 3
+    assert hits_of("\\u00e9t\\u00e9", "\u{C9}t\u{E9}", false, true) == ["\\u00e9t\\u00e9"]
+    assert hits_of("\\ud83d\\ude00 \\ud83d", "\u{1F600}", false, true) == ["\\ud83d\\ude00"]
+    // This one is a backslash, and then the letters.
+    assert hits_of("\\\\u00e9", "\u{E9}", false, true).is_empty()
+    assert hits_of("\\u00e9", "\u{E9}", false, false).is_empty()
+}
+
+test "matches are the same as comparing one character at a time" (seed: u64, mut random: std.Tape) {
+    let parts: Vec<str> = ["a", "A", "\u{E9}", "\u{C9}", "\u{3A3}", "\u{3C3}", "\u{3C2}", "\u{1E9E}", "\u{DF}", "\u{1F600}"]
+    let (text, word) = ("", "")
+    for _ in 0..random.pick(30) { text.push(parts[random.pick(parts.len())]) }
+    for _ in 0..1 + random.pick(3) { word.push(parts[random.pick(parts.len())]) }
+    let cased = random.pick(2) == 0
+    let want: Vec<(u64, u64)> = []
+    let at: u64 = 0
+    while at < text.len() {
+        let (i, k) = (at, 0u64)
+        while i < text.len() && k < word.len() {
+            let (a, b) = (std.text.decode_char(text, i), std.text.decode_char(word, k))
+            if folded(a.c, cased) != folded(b.c, cased) { break }
+            i += a.len
+            k += b.len
+        }
+        if k == word.len() { want.push((at, i)); at = i } else { at += std.text.decode_char(text, at).len }
+    }
+    assert hits_in(text, Needle.new(word, cased), 0) == want
+}
+
+fn replacing(mut s: Editor, word: str, with: str) {
+    finding(mut s, word)
+    s.find.replace = true
+    s.find.with.set(with)
+}
+
+test "replacing goes one at a time, and skips what it just put in" {
+    let s = Editor.open("x.txt", "one One two one")
+    replacing(mut s, "one", "one one")
+    let cmds = ui.Cmds.new<Msg>()
+    // The first press only goes to a match, so nobody replaces what they can't see.
+    s.on(.Replace { all: false, geo: GEO }, mut cmds)
+    assert s.buf.text() == "one One two one"
+    s.on(.Replace { all: false, geo: GEO }, mut cmds)
+    assert s.buf.text() == "one one One two one"
+    assert (s.sel.start(), s.sel.end()) == (8, 11)
+    s.on(.Replace { all: false, geo: GEO }, mut cmds)
+    assert s.buf.text() == "one one one one two one"
+    chord(mut s, 'z', false)
+    assert s.buf.text() == "one one One two one"
+}
+
+test "replacing everything is one undo step, and the caret stays with its text" {
+    let s = Editor.open("x.txt", "\u{E9}a\n\u{C9}b\nlast \u{E9} end")
+    replacing(mut s, "\u{E9}", "ee+")
+    s.sel = ui.doc.Selection { anchor: 15, caret: 15 }
+    assert s.buf.text()[15..s.buf.len()] == " end"
+    s.on(.Replace { all: true, geo: GEO }, mut ui.Cmds.new<Msg>())
+    assert s.buf.text() == "ee+a\nee+b\nlast ee+ end"
+    assert s.buf.text()[s.sel.caret..s.buf.len()] == " end"
+    assert s.find.did == .Some((s.buf.rev(), 3))
+    chord(mut s, 'z', false)
+    assert s.buf.text() == "\u{E9}a\n\u{C9}b\nlast \u{E9} end"
+    // Nothing to replace changes nothing.
+    replacing(mut s, "zzz", "y")
+    s.on(.Replace { all: true, geo: GEO }, mut ui.Cmds.new<Msg>())
+    assert !s.buf.dirty()
+}
+
+test "a file that can't be edited can't be replaced in, and a table goes to its text" {
+    let s = Editor.open("x.txt", "one")
+    s.locked = .Some("No.")
+    replacing(mut s, "one", "two")
+    for all in [false, true] { s.on(.Replace { all, geo: GEO }, mut ui.Cmds.new<Msg>()) }
+    assert s.buf.text() == "one"
+    assert s.bar is .Note(_)
+    let t = csv_of("name\nann\n")
+    t.on(.ReplaceOpen(GEO), mut ui.Cmds.new<Msg>())
+    assert t.data.view == .Text && t.find.open && t.find_h() == FIND_H * 2.0
+}
+
+test "Parquet files are searched in the file and in a folder" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+        with_named("x.parquet", std.enc.base64_decode_vec(TINY, .Standard)?) { path =>
+            let assert .Ok(a) = open_any(path)
+            finding(mut a.files[0], "USER")
+            a.files[0].find.want = true
+            a.ready()
+            let assert .Some(ask) = std.mem.take(mut a.search.ask)
+            assert ask.file == path
+            let asks: std.sync.Channel<Ask> = std.sync.Channel.unbounded()
+            defer std.sync.Channel.release(move asks)
+            let got: Vec<Answer> = []
+            assert seek_cells(ask, asks) { move part => got.push(move part); true }
+            for part in move got { a.on(.Answer(move part), mut ui.Cmds.new<Msg>()) }
+            // Two in the first row's messages, and it went there.
+            assert a.files[0].find.hits == [(0, 3), (0, 3)]
+            assert (a.files[0].data.row, a.files[0].data.col) == (0, 3)
+            assert !a.files[0].find.busy
+            // An answer to another question doesn't count.
+            a.on(.Answer(Answer { id: ask.id + 7, in_file: true, cells: [(1, 1)] }), mut ui.Cmds.new<Msg>())
+            assert a.files[0].find.hits.len() == 2
+
+            let (dir, name) = (std.path.parent(path) ?? "", std.path.file_name(path) ?? "")
+            let found = search_files(dir, [name.clone()], Ask { id: 1, query: "X \"y\"", cased: false, scope: .All, fresh: true }, asks)
+            assert found.spots.len() == 1
+            let p = found.spots[0]
+            assert (p.line, p.col) == (3, 3)
+            assert p.text.starts_with("messages: ")
+            assert p.text[p.from..p.end] == "x \\\"y\\\""
+        }?
+    }
+}
+
+test "in a table, every step goes to another cell" {
+    let s = csv_of("a,b\nxx,x\ny,y\nxxx,y\n")
+    finding(mut s, "x")
+    let cells: Vec<(u64, u64)> = []
+    for back in [false, false, false, true, true] {
+        let _ = step_find(mut s, back)
+        cells.push((s.data.row, s.data.col))
+    }
+    // It starts on a match.
+    assert cells == [(0, 1), (2, 0), (0, 0), (2, 0), (0, 1)]
 }

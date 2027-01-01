@@ -64,7 +64,7 @@ pub fn layout(a: App, w: f32, h: f32, cw: f32) -> Layout {
     let s = a.files[a.at]
     let header = if a.root != "" || !(s.base is .None) || !s.conflicts.is_empty() || s.data.has_views() || (s.data.hidden && s.data.problems.len() > 0) { HEADER_H } else { 0.0 }
     let bar = if s.bar is .None && !s.has_strip() { 0.0 } else { BAR_H }
-    let find = if s.find.open { FIND_H } else { 0.0 }
+    let find = s.find_h()
     let wide = pane >= SIDE_BY_SIDE_W
     let old_w = if s.data.view == .Text && s.diffing && wide && !(s.base is .None) { std.f32.floor(pane / 2.0) } else { 0.0 }
     let gutter = match s.data.view {
@@ -115,6 +115,7 @@ pub fn draw(a: App, mut v: ui.View<Msg>) {
     v.key(.Char { ch: 'p' }, ui.Mods { cmd: true }, .SearchOpen(.All))
     v.key(.Char { ch: 'f' }, ui.Mods { cmd: true, shift: true }, .SearchOpen(.Text))
     v.key(.Char { ch: 'f' }, ui.Mods { cmd: true }, .FindOpen)
+    v.key(.Char { ch: 'f' }, ui.Mods { cmd: true, opt: true }, .ReplaceOpen(at.geo))
     for back in [false, true] {
         v.key(.Char { ch: 'g' }, ui.Mods { cmd: true, shift: back }, .FindStep { back, geo: at.geo })
         v.key(.F { n: 3 }, ui.Mods { shift: back }, .FindStep { back, geo: at.geo })

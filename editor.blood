@@ -140,6 +140,10 @@ pub enum Msg {
     FindEdit { change: ui.FieldChange, geo: Geo }
     FindCase(Geo)
     FindStep { back: bool, geo: Geo }
+    /// Shows or hides the row for replacing.
+    ReplaceOpen(Geo)
+    ReplaceEdit(ui.FieldChange)
+    Replace { all: bool, geo: Geo }
     /// The box that searches the folder.
     SearchOpen(Scope)
     SearchClose

@@ -1,4 +1,4 @@
-/// Searches the open folder on its own thread. Follows `.gitignore`, and reads files as they are on
+/// Searches the open folder, or one Parquet file, on its own thread. Follows `.gitignore`, and reads files as they are on
 /// disk unless they have unsaved edits.
 namespace bloodpanel
 
@@ -15,7 +15,7 @@ priv const LEAD: u64 = 40
 /// Answers questions for as long as the window is open.
 fn seek(root: str, host: u64, asks: std.sync.Channel<Ask>, out: std.sync.Sink<Answer>) needs { std.sys.Fs, std.os.Libc, std.tasks.Tasks, Waker } {
     let files: Vec<str> = []
-    let matcher = fuzzy.Matcher.new(.Smart)
+    let matcher = fuzzy.Matcher.new(.Insensitive)
     loop {
         let got: Option<Ask> = try asks.recv()
         let .Some(ask) = move got else { return }
@@ -25,6 +25,11 @@ fn seek(root: str, host: u64, asks: std.sync.Channel<Ask>, out: std.sync.Sink<An
             ask = newer
             ask.fresh = fresh
         }
+        if ask.file != "" {
+            if !seek_cells(ask, asks, { move part => send(out, host, move part) }) { return }
+            continue
+        }
+        if root == "" { continue }
         if ask.fresh || files.is_empty() { files = files_under(root) }
         if ask.query.trim() == "" { continue }
         let names: Vec<str> = []
@@ -36,7 +41,10 @@ fn seek(root: str, host: u64, asks: std.sync.Channel<Ask>, out: std.sync.Sink<An
         let (at, count) = (0u64, 0u64)
         while at < files.len() && count < ALL_SPOTS && asks.len() == 0 {
             let end = std.num.min(at + BATCH, files.len())
-            let part = search_files(root, files[at..end], ask)
+            // Parquet takes longer, so show what's in the other files first.
+            let parquet = has_parquet_name(files[at])
+            while end > at + 1 && has_parquet_name(files[end - 1]) != parquet { end -= 1 }
+            let part = search_files(root, files[at..end], ask, asks)
             count += part.spots.len()
             at = end
             part.more = count >= ALL_SPOTS
@@ -62,11 +70,16 @@ pub fn files_under(root: str) -> Vec<str> needs { std.sys.Fs } {
     let w = walk.Walk.new(move options)
     let out: Vec<str> = []
     while w.next() is .Some(e) { if e.kind is .File && e.name.to_str_lossy() != ".DS_Store" { out.push(e.rel.to_str_lossy()) } }
+    // Parquet goes last.
+    out.sort_by_key { path => has_parquet_name(path) }
     out
 }
 
+pub fn has_parquet_name(path: str) -> bool { std.text.ascii_lower_str(path).ends_with(".parquet") }
+
 /// Searches some files at once on a few threads. Matches come back in the order of `files`.
-pub fn search_files(root: str, files: [str], ask: Ask) -> Answer needs { std.sys.Fs, std.os.Libc, std.tasks.Tasks } {
+pub fn search_files(root: str, files: [str], ask: Ask, asks: std.sync.Channel<Ask>) -> Answer needs { std.sys.Fs, std.os.Libc, std.tasks.Tasks } {
+    let (plain, json) = (Needle.new(ask.query, ask.cased), Needle.for_json(ask.query, ask.cased))
     let next: std.sync.Atomic<u64> = std.sync.Atomic.new(0)
     // Past 8 they mostly wait for each other.
     let parts = std.tasks.run_workers(std.num.min(std.os.cpu_count(), 8)) { _ =>
@@ -74,9 +87,14 @@ pub fn search_files(root: str, files: [str], ask: Ask) -> Answer needs { std.sys
         loop {
             let i = next.fetch_add(1, .Relaxed)
             if i >= files.len { break }
+            if has_parquet_name(files[i]) {
+                let spots = spots_in_parquet(root, files[i], ask, asks)
+                if spots.len() > 0 { found.push((i, move spots)) }
+                continue
+            }
             match text_of(root, files[i], ask) {
                 .Ok(.Some(text)) => {
-                    let spots = spots_in(files[i], text, ask.query, ask.cased)
+                    let spots = spots_in(files[i], text, if has_json_name(files[i]) { json } else { plain })
                     if spots.len() > 0 { found.push((i, move spots)) }
                 }
                 .Ok(.None) => ()
@@ -106,30 +124,91 @@ fn text_of(root: str, path: str, ask: Ask) -> Result<Option<str>, ()> needs { st
 }
 
 /// The lines of a file that match.
-fn spots_in(path: str, text: str, word: str, cased: bool) -> Vec<Spot> {
+fn spots_in(path: str, text: str, needle: Needle) -> Vec<Spot> {
     let out: Vec<Spot> = []
     let (at, line, start) = (0u64, 0u64, 0u64)
-    while out.len() < FILE_SPOTS && seek_word(text, word, cased, at) is .Some(hit) {
+    while out.len() < FILE_SPOTS && needle.seek(text, at) is .Some((hit, last)) {
         loop {
             let brk = std.bytes.find_byte(text, start, hit, '\n')
             if brk == hit { break }
             line += 1
             start = brk + 1
         }
-        let end = std.bytes.find_byte(text, hit, text.len(), '\n')
+        let end = std.bytes.find_byte(text, last, text.len(), '\n')
         let stop = if end > hit && text.byte(end - 1) == '\r' { end - 1 } else { end }
         let from = start
         while from < hit && (text.byte(from) == ' ' || text.byte(from) == '\t') { from += 1 }
         let long = hit - from > SNIPPET / 2
         if long { from = text.floor_char_boundary(hit - LEAD) }
-        let to = text.floor_char_boundary(std.num.min(std.num.max(from + SNIPPET, hit + word.len()), std.num.max(stop, hit + word.len())))
+        let to = text.floor_char_boundary(std.num.min(std.num.max(from + SNIPPET, last), std.num.max(stop, last)))
         let col: u64 = 0
         for i in start..hit { if text.byte(i) & 0xC0 != 0x80 { col += 1 } }
         let lead = if long { "\u{2026}" } else { "" }
         let shift = lead.len()
-        out.push(Spot { path: path.clone(), line, col, text: "$lead${text[from..to]}", from: hit - from + shift, end: hit - from + shift + word.len() })
+        out.push(Spot { path: path.clone(), line, col, text: "$lead${text[from..to]}", from: hit - from + shift, end: last - from + shift })
         // One result for each line.
         at = end
+    }
+    out
+}
+
+fn has_json_name(path: str) -> bool {
+    let name = std.text.ascii_lower_str(path)
+    name.ends_with(".json") || name.ends_with(".jsonl") || name.ends_with(".ndjson")
+}
+
+/// Goes through a Parquet file's cells in order, as JSON, a screenful of rows at a time. Stops when
+/// `row` says so, or when there's a newer question.
+fn each_row(path: str, asks: std.sync.Channel<Ask>, row: |u64, [str], [str]| -> bool) needs { std.sys.Fs } {
+    let opened: Option<Parquet> = try Parquet.open(path)
+    let .Some(p) = move opened else { return }
+    let columns: Vec<u64> = []
+    let names: Vec<str> = []
+    for c in p.columns() { columns.push(c); names.push(p.nodes[c].name.clone()) }
+    if columns.is_empty() { return }
+    let step = std.num.clamp(40_000 / columns.len(), 1, 4000)
+    let at: u64 = 0
+    while at < p.count && asks.len() == 0 {
+        let rows = p.read(at, std.num.min(at + step, p.count), columns)
+        if rows.is_empty() { return }
+        for i in 0..rows.len() { if !row(at + i, names, rows[i]) { return } }
+        at += rows.len()
+    }
+}
+
+/// Finds every match in one Parquet file, and sends them as they turn up. False once nobody is listening.
+fn seek_cells(ask: Ask, asks: std.sync.Channel<Ask>, tell: |move Answer| -> bool) -> bool needs { std.sys.Fs } {
+    let needle = Needle.for_json(ask.query, ask.cased)
+    let cells: Vec<(u64, u64)> = []
+    let (count, sent, heard) = (0u64, 0u64, true)
+    each_row(ask.file, asks) { i, _, row =>
+        for col in 0..row.len {
+            let at: u64 = 0
+            while count < MOST_HITS && needle.seek(row[col], at) is .Some((_, end)) { cells.push((i, col)); at = end; count += 1 }
+        }
+        // The first matches right away, and then a few thousand rows at a time.
+        if cells.len() > 0 && (sent == 0 || i >= sent + 4000) {
+            sent = i + 1
+            heard = tell(Answer { id: ask.id, in_file: true, cells: std.mem.take(mut cells) })
+        }
+        heard && count < MOST_HITS
+    }
+    heard && tell(Answer { id: ask.id, in_file: true, cells: std.mem.take(mut cells), done: true })
+}
+
+/// The rows of a Parquet file that match, with the first column that does.
+fn spots_in_parquet(root: str, path: str, ask: Ask, asks: std.sync.Channel<Ask>) -> Vec<Spot> needs { std.sys.Fs } {
+    let needle = Needle.for_json(json_word(ask.query), ask.cased)
+    let out: Vec<Spot> = []
+    each_row("$root/$path", asks) { i, names, row =>
+        for col in 0..row.len {
+            let found = spots_in(path, row[col], needle)
+            if found.is_empty() { continue }
+            let lead = "${names[col]}: "
+            out.push(Spot { path: path.clone(), line: i, col, text: "$lead${found[0].text}", from: lead.len() + found[0].from, end: lead.len() + found[0].end })
+            break
+        }
+        out.len() < FILE_SPOTS
     }
     out
 }

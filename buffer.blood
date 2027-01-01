@@ -5,7 +5,8 @@ pub const TAB: u64 = 4
 priv const CHECKPOINT_LINES: u64 = 256
 
 /// Undo memory per file. Past this, the oldest edits are forgotten.
-priv const HISTORY: ui.doc.HistoryLimit = ui.doc.HistoryLimit { edits: 1_000_000, bytes: 268_435_456 }
+pub const HISTORY_BYTES: u64 = 1_073_741_824
+priv const HISTORY: ui.doc.HistoryLimit = ui.doc.HistoryLimit { edits: 1_000_000, bytes: HISTORY_BYTES }
 
 /// How an edit was made. Neighboring edits of the same kind undo together.
 @derive(Copy, Eq)

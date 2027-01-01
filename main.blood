@@ -90,14 +90,14 @@ fn run(move app: App) -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Clock, st
     let asks: std.sync.Channel<Ask> = std.sync.Channel.unbounded()
     defer std.sync.Channel.release(move asks)
     scope {
-        let seeker = fork { if root != "" { seek(root, host, asks, answer) } }
+        let seeker = fork { seek(root, host, asks, answer) }
         let watcher = fork { if root != "" { follow(root, host, out) } }
         while turn(mut r, mut a) {
             while found.try_recv() is .Ok(news) {
                 let _ = r.send(mut a, ui.app.MAIN, .Fresh(news)) { mut a, move msg, mut cmds => a.on(move msg, mut cmds); a.perform(mut cmds, host) }
             }
             while answers.try_recv() is .Ok(news) {
-                let _ = r.send(mut a, ui.app.MAIN, .Answer(news)) { mut a, move msg, mut cmds => a.on(move msg, mut cmds) }
+                let _ = r.send(mut a, ui.app.MAIN, .Answer(news)) { mut a, move msg, mut cmds => a.on(move msg, mut cmds); a.perform(mut cmds, host) }
             }
             if std.mem.take(mut a.search.ask) is .Some(ask) { let _ = asks.send(move ask) }
             if r.window(ui.app.MAIN) is .Some(info) {
@@ -116,7 +116,8 @@ fn run(move app: App) -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Clock, st
             }
         }
         // The watcher can be asleep for up to a minute, and neither thread has anything to clean up.
-        if root != "" { r.close(); std.os.exit(0) }
+        r.close()
+        std.os.exit(0)
         std.tasks.Task.join_ok(move watcher)
         std.tasks.Task.join_ok(move seeker)
     }

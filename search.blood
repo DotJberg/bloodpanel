@@ -31,7 +31,9 @@ pub struct Ask {
     /// Files may have come or gone since the last question.
     pub fresh: bool
     /// Open files with unsaved edits, to search instead of what's on disk.
-    pub edited: Vec<(str, str)>
+    pub edited: Vec<(str, str)> = []
+    /// Look through this Parquet file instead of the folder.
+    pub file: str = ""
 }
 
 /// Part of an answer. The first part replaces the answer before it.
@@ -40,6 +42,9 @@ pub struct Answer {
     pub first: bool = false
     pub names: Vec<str> = []
     pub spots: Vec<Spot> = []
+    /// Matches in one Parquet file, as rows and columns.
+    pub in_file: bool = false
+    pub cells: Vec<(u64, u64)> = []
     pub done: bool = false
     /// There are more matches than are worth listing.
     pub more: bool = false
@@ -215,7 +220,7 @@ pub fn App.search_on(mut a: App, msg: Msg, mut cmds: ui.Cmds<Msg>) -> bool {
             let most = a.search.rows().len().to_f64() * ROW_H.to_f64() + ROW_H.to_f64() - h.to_f64()
             a.search.top = std.num.clamp(a.search.top + dy.to_f64(), 0.0, std.num.max(most, 0.0))
         }
-        .Answer(news) => a.search.take(news.clone())
+        .Answer(news) if news.cells.is_empty() && !news.in_file => a.search.take(news.clone())
         _ => return false
     }
     true

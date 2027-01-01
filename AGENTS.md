@@ -2,7 +2,7 @@
 
 A fast, lightweight, cross-platform text editor, built first for **reading** code and data, much of it written by AI agents. Written in [Blood](https://github.com/anomalyco/blood).
 
-Status: steps 1 to 5 work: it opens a file or a folder, in color, can edit, undo and save, shows what changed since Git's `HEAD`, shows data files as tables and records, points out their format errors, and finds files and text. Update this file when a decision changes or a command starts working. Don't document commands that haven't been run.
+Status: steps 1 to 5 work: it opens a file or a folder, in color, can edit, undo and save, shows what changed since Git's `HEAD`, shows data files as tables and records, points out their format errors, finds files and text, and replaces text in a file. Update this file when a decision changes or a command starts working. Don't document commands that haven't been run.
 
 ## Commands
 
@@ -19,7 +19,7 @@ blood build bloodpanel.bench.main -o /tmp/bloodpanel-bench && /tmp/bloodpanel-be
 
 - No I/O: `buffer.blood` (text, undo, lines and columns), `changes.blood` (comparing two versions, which row shows what, and conflict markers), `editor.blood` (one open file and its keys), `app.blood` (the window: open files, file list, closing).
 - `data.blood` (no I/O): finding rows in CSV, TSV, JSONL and JSON, moving around tables and records, and laying a record out as a page. `parquet.blood`: our own Parquet reader. `problems.blood`: format errors, and the strip that shows them.
-- `find.blood` (no I/O): finding text in one file, and `--goto`. `search.blood` (no I/O): the box that searches the folder. `seek.blood`: the thread that does it.
+- `find.blood` (no I/O): finding and replacing text in one file, and `--goto`. `search.blood` (no I/O): the box that searches the folder. `seek.blood`: the thread that does it.
 - `view.blood` draws the text and diff and takes raw input. `list.blood` draws the file list, and `table.blood` tables.
 - `disk.blood`: loading, saving, listing folders and the clipboard. `git.blood`: `HEAD`, changed files and the folder watcher. `main.blood`: startup and the window. `bench.blood`: timings.
 - Rows and lines differ while a diff shows, because removed lines take up rows. Convert with `row_of`, `place_of` and `Editor.line_at`.
@@ -34,12 +34,14 @@ blood build bloodpanel.bench.main -o /tmp/bloodpanel-bench && /tmp/bloodpanel-be
 - Files that can show in more than one way have a Text, Table and Record switch in the top right corner (`draw_toggles`), and Cmd+Shift+V. Everything opens as its table or records when it can. Cmd+Shift+M, or Hide, turns the strip and marks for problems off and on.
 - Drawing does no I/O. `App.ready` runs after every message and fetches the rows and columns about to show, which is why `App` knows the window's size. Anything that calls `App.on` without `App.perform`, such as `bench.blood`, has to call it too.
 - The official `parquet` package can't return rows and refuses nested columns, so `parquet.blood` reads the format itself. It only reads the pages it needs. Files can be damaged, so check every number read from one: a crash would lose unsaved edits in other files. It can't read Brotli, LZ4 or encrypted files.
-- Find (Cmd+F, then Enter, Cmd+G or F3) always looks through the file's text. In a table or a record, `show_hit` turns a match into a row and column, and `find_in_page` marks it on the record's page. Parquet can't be searched yet.
+- Find (Cmd+F, then Enter, Cmd+G or F3) always looks through the file's text. In a table or a record, `show_hit` turns a match into a row and column, and `find_in_page` marks it on the record's page. In a table, each step goes to another cell.
+- Replace (Cmd+Option+F) only works on text, so it switches a table or record to text. Replace all is one edit, so it's one undo step. Undo forgets an edit over 1 GB (`HISTORY_BYTES`), so replace all refuses those. There's no replacing across a folder.
+- Parquet is searched by `seek`, for the find bar and the folder. `Find.hits` then holds rows and columns instead of bytes, and `take_cells` adds matches as they arrive. In a folder, Parquet files go last because they take longer.
 - `find_all` runs from `App.ready`, so matches are found again after every edit.
 - Cmd+P searches file names and text, and Cmd+Shift+F only text. With no folder open, Cmd+P and Cmd+Shift+F find in the file. `name:12:5` opens a file at a line and column.
 - `App.ask` leaves a question in `Search.ask`. The main loop sends it to `seek`, which answers in parts with the question's number. It drops a question as soon as there's a newer one, and lists the folder again only when the box opens.
 - Folder search follows `.gitignore`, uses unsaved edits, and skips binary files and files over 512 MB (and says how many were too big). It lists one result for each line, at most 200 for a file and 5,000 altogether.
-- Searching ignores case for A to Z only, unless Match case is on. There's no regex and no replace yet.
+- Searching ignores case in every alphabet, unless Match case is on. `Needle` does it with Unicode's simple case folding, so a match can be longer or shorter than the search. In records, and in JSON and JSONL files in a folder search, it also finds characters written as `\u00e9`. There's no regex.
 - Shortcuts for the whole window go in `draw` and in `window_key`, or the text takes them first.
 - Tests that call `Editor.key` directly skip tables and records. Send a `Msg.Key` instead.
 - Timings from `bench.blood` on the owner's Apple silicon Mac, 1000 x 720 at 2x, three runs each. A 120 Hz frame allows 8.3 ms.
@@ -59,6 +61,8 @@ Going to the next record of that JSONL file takes 0.6 ms (median) and 2.0-2.3 ms
 Typing with the find bar open takes 0.8 ms (median) in the Rust file and 4.5 ms in the JSONL file when nothing matches, 5.3 ms with 492,000 matches, and 12 ms with the most it keeps, a million.
 
 Searching Blood's source (8,049 files, 253 MB) for `parse_row` takes 91-97 ms for 65 lines, after 37-68 ms to list the files when the box opens.
+
+Searching a folder with two Parquet files (200,000 chats, and 5,000 rows of 300 columns; 20 MB, about 256 MB unpacked) for a word that isn't there takes 237-253 ms.
 
 These are times inside the process, drawn offscreen, so they leave out process launch and the display.
 

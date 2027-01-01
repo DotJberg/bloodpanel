@@ -19,7 +19,9 @@ pub fn main() -> u8 {
             let files = bloodpanel.files_under(args[0])
             let listed = t.elapsed_ns()
             let ask = bloodpanel.Ask { id: 0, query: args[1].clone(), cased: false, scope: .Text, fresh: true, edited: [] }
-            let found = bloodpanel.search_files(args[0], files, ask)
+            let asks: std.sync.Channel<bloodpanel.Ask> = std.sync.Channel.unbounded()
+            defer std.sync.Channel.release(move asks)
+            let found = bloodpanel.search_files(args[0], files, ask, asks)
             std.sys.Stdio.eprintln("listed ${files.len()} files in ${us(listed)} us, found ${found.spots.len()} lines in ${us(t.elapsed_ns() - listed)} us more")
             return 0
         }
@@ -90,7 +92,7 @@ pub fn main() -> u8 {
         }
         typed.sort()
         std.sys.Stdio.eprintln("typing at the top: median ${us(typed[100])} us, 99th percentile ${us(typed[198])} us")
-        for word in ["e", "zqzqzq"] {
+        for word in ["e", "zqzqzq", "\u{E9}t\u{E9}"] {
             let t = std.time.Timer.start()
             s.files[s.at].find.open = true
             s.files[s.at].find.field.set(word)
