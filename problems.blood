@@ -129,8 +129,8 @@ pub fn is_template(text: str) -> bool {
 pub fn yaml_problem(text: str) -> Option<(u64, str)> {
     let scratch = yaml.ParseScratch.new()
     let doc = yaml.Doc.new()
-    let opts = yaml.Options { max_nodes: std.u32.MAX.to_u64(), max_decoded_bytes: std.u32.MAX.to_u64(), max_input_bytes: std.u32.MAX.to_u64(), allow_duplicate_keys: false, validate_aliases: true }
-    let read: Result<(), yaml.Error> = try yaml.Doc.parse_all_view_into_with(text, opts, mut scratch, mut doc)
+    let opts = yaml.Options { max_nodes: std.u32.MAX.to_u64(), max_decoded_bytes: std.u32.MAX.to_u64(), max_input_bytes: std.u32.MAX.to_u64(), allow_duplicate_keys: false, validate_aliases: true, documents: .Stream }
+    let read: Result<(), yaml.Error> = try yaml.Doc.parse_view_into(mut doc, text, mut scratch, opts)
     let .Err(e) = read else { return .None }
     let at = text.floor_char_boundary(std.num.min(e.offset, text.len()))
     let what = match e.kind {
