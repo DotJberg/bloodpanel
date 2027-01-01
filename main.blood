@@ -14,7 +14,7 @@ pub fn main() -> u8 {
             .Ok(app) => {
                 // Gives the terminal back, where Ctrl+C would close BloodPanel with its unsaved edits. Another
                 // program, such as Git, can ask it to stay with `--wait`. The copy has no terminal, so it stays.
-                if w.shot == "" && !w.wait && std.sys.Stdio.is_tty(0) && start(std.sys.Process.self_path() ?? "", asked) { return 0 }
+                if w.shot == "" && !w.wait && std.sys.Stdio.is_tty(0) && start(std.sys.Process.self_path() ?? "", asked, !MAC) { return 0 }
                 let a = move app
                 if std.sys.Env.var_non_empty("HOME") is .Some(home) { a.read_settings(home, std.sys.Env.var_non_empty("XDG_CONFIG_HOME") ?? "", std.sys.Env.var_non_empty("XDG_CURRENT_DESKTOP") ?? "") }
                 if w.shot != "" { screenshot(move a, w.shot) } else { run(move a) }

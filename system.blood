@@ -129,14 +129,15 @@ fn browse(url: str) -> bool needs { ui.desktop.Host, std.sys.Process } {
     (try ui.desktop.validate_open_url(url)) is .Ok(_) && start("xdg-open", [url.clone()])
 }
 
-/// Starts a program that goes on when this one ends, and when the terminal closes.
-fn start(program: str, args: [str]) -> bool needs { std.sys.Process } {
+/// Starts a program that goes on when this one ends, and when the terminal closes. `heard` leaves its
+/// errors to the terminal, which is where BloodPanel says that Linux has no graphics driver or screen.
+fn start(program: str, args: [str], heard: bool = false) -> bool needs { std.sys.Process } {
     let cmd = std.sys.command("/bin/sh")
     // The shell leaves it running and ends straight away.
-    for part in ["-c", "command -v \"$0\" >/dev/null || exit 1; trap '' HUP INT; \"$0\" \"$@\" </dev/null >/dev/null 2>&1 &", program.clone()] { std.sys.arg(mut cmd, part) }
+    for part in ["-c", "command -v \"$0\" >/dev/null || exit 1; trap '' HUP INT; \"$0\" \"$@\" </dev/null >/dev/null &", program.clone()] { std.sys.arg(mut cmd, part) }
     for arg in args { std.sys.arg(mut cmd, arg) }
     cmd.stdout = .Null
-    cmd.stderr = .Null
+    cmd.stderr = if heard { .Inherit } else { .Null }
     let ran: Option<std.sys.Output> = try std.sys.Process.run_status(cmd)
     ran is .Some(done) && done.status is .Code { code: 0 }
 }

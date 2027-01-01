@@ -59,7 +59,7 @@ sudo ldconfig
 - On Linux, Cmd is Ctrl and Option is Alt. Ctrl+Left and Right, and Ctrl+Backspace and Delete, go by words, Ctrl+Home and End go to both ends, and Ctrl+Y is redo. Shortcuts that differ: Ctrl+H replaces (also Ctrl+Alt+F), Shift+F3 finds the previous one (Ctrl+Shift+G opens Changes), Ctrl+O opens a file and Ctrl+Shift+O a folder, Ctrl+PageUp and PageDown change tabs, and Shift and the wheel scroll sideways.
 - SF Symbols don't exist on Linux, so `lines_for` has a line drawing for each icon. A test fails when a new icon has none.
 - `ui` draws only the fonts it's given, so `font_files` asks `fc-match` for an italic and a Chinese, Japanese and Korean one, and `face_for` picks it for text that needs it. There are no color emoji.
-- `ui.desktop` does nothing on Linux (Blood 0.0.28). `zenity` or `kdialog` asks for a file or a folder, on a thread of its own, and `xdg-open` opens links.
+- `ui.desktop` does nothing on Linux (Blood 0.0.30). `zenity` or `kdialog` asks for a file or a folder, on a thread of its own, and `xdg-open` opens links.
 - GNOME gives Wayland windows no title bar, and `ui` can't draw or drag its own, so there BloodPanel goes through X11 (`choose_display`). Everywhere else it uses Wayland when there is one.
 - glibc gives memory over 32 MB back after every edit, which made each key take 53 ms in an 83 MB file. `keep_memory` raises that to 512 MB, and it takes 10 ms. It has to run just before the window opens, because Blood sets its own limit until there are threads.
 - What `ui` can't do on Linux yet: scroll sideways with a touchpad, screen readers, and typing Chinese, Japanese or Korean with an input method on Wayland.

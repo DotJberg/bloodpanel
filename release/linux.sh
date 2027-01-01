@@ -83,6 +83,6 @@ tar -C "$work" --sort=name --owner=0 --group=0 --numeric-owner --mtime="@$SOURCE
 ln -s usr/lib/bloodpanel/bloodpanel "$root/AppRun"
 cp release/bloodpanel.desktop "$root/"; cp assets/logo/icon-256.png "$root/bloodpanel.png"; ln -s bloodpanel.png "$root/.DirIcon"
 # This runtime doesn't need FUSE 2.
-ARCH=x86_64 "$work/appimagetool" --appimage-extract-and-run --no-appstream --runtime-file "$work/runtime" "$root" "$out/$name.AppImage" > "$work/log" 2>&1 || { cat "$work/log"; exit 1; }
+TMPDIR=$work ARCH=x86_64 "$work/appimagetool" --appimage-extract-and-run --no-appstream --runtime-file "$work/runtime" "$root" "$out/$name.AppImage" > "$work/log" 2>&1 || { cat "$work/log"; exit 1; }
 
 echo "BloodPanel $version"; cd "$out"; ls -l "$name".*; sha256sum "$name".*
