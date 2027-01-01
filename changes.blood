@@ -1,0 +1,233 @@
+/// What changed between two versions of a file, and where the removed lines go on screen. No I/O.
+namespace bloodpanel
+
+/// Lines `old..old + old_n` were replaced by lines `new..new + new_n`. Either side can be empty.
+@derive(Copy, Eq, Show)
+pub struct Hunk { pub old: u64, pub old_n: u64, pub new: u64, pub new_n: u64 }
+
+/// `n` extra rows shown above line `at`, with `before` extra rows above those.
+@derive(Copy)
+pub struct Gap { pub at: u64, pub n: u64, pub before: u64, pub hunk: u64 }
+
+/// What one row on screen shows: a line of the file, or the `k`th extra row of a hunk.
+@derive(Copy, Eq, Show)
+pub enum Place { Line(u64), Extra { hunk: u64, k: u64 } }
+
+pub fn compare(old: str, new: str) -> Vec<Hunk> {
+    let out: Vec<Hunk> = []
+    for e in diff.diff_lines(old, new) {
+        if e.op is .Equal { continue }
+        let n = out.len()
+        if n > 0 && out[n - 1].old + out[n - 1].old_n == e.a_start && out[n - 1].new + out[n - 1].new_n == e.b_start {
+            out[n - 1].old_n += e.a_len
+            out[n - 1].new_n += e.b_len
+        } else {
+            out.push(Hunk { old: e.a_start, old_n: e.a_len, new: e.b_start, new_n: e.b_len })
+        }
+    }
+    out
+}
+
+/// Brings `hunks` up to date after edits, by comparing only the edited lines and the hunks they touch.
+pub fn compare_again(hunks: [Hunk], old: Buffer, new: Buffer, t: Touched) -> Vec<Hunk> {
+    let was_end = (t.end.to_i64() - t.shift).to_u64()
+    let lo: u64 = 0
+    while lo < hunks.len && hunks[lo].new + hunks[lo].new_n < t.from { lo += 1 }
+    let hi = lo
+    while hi < hunks.len && hunks[hi].new <= was_end { hi += 1 }
+    let from = if lo < hi { std.num.min(t.from, hunks[lo].new) } else { t.from }
+    let end = if lo < hi { std.num.max(was_end, hunks[hi - 1].new + hunks[hi - 1].new_n) } else { was_end }
+    // Lines outside the hunks are the same in both versions, so the hunk above says how far apart they are.
+    let old_from = old_beside(hunks[0..lo], from)
+    let old_end = old_beside(hunks[0..hi], end)
+    let new_end = (end.to_i64() + t.shift).to_u64()
+    // The last line may or may not end in a line break, so always compare the end of the file as one.
+    if new_end + 1 >= new.lines() || old_end + 1 >= old.lines() { old_end = old.lines(); new_end = new.lines(); hi = hunks.len }
+    let out: Vec<Hunk> = []
+    for h in hunks[0..lo] { out.push(h) }
+    for h in compare(old.slice(old_from, old_end), new.slice(from, new_end)) { out.push(Hunk { old: h.old + old_from, new: h.new + from, ..h }) }
+    for h in hunks[hi..hunks.len] { out.push(Hunk { new: (h.new.to_i64() + t.shift).to_u64(), ..h }) }
+    out
+}
+
+/// The old line beside `line`, which is below every one of `hunks`.
+priv fn old_beside(hunks: [Hunk], line: u64) -> u64 {
+    if hunks.len == 0 { return line }
+    let h = hunks[hunks.len - 1]
+    line - h.new - h.new_n + h.old + h.old_n
+}
+
+/// Room for removed lines. In one column they all go above the lines that replaced them. Side by
+/// side, only the ones with no new line next to them need a row of their own.
+pub fn gaps_for(hunks: [Hunk], side_by_side: bool) -> Vec<Gap> {
+    let out: Vec<Gap> = []
+    let before: u64 = 0
+    for i in 0..hunks.len {
+        let h = hunks[i]
+        let n = if side_by_side { h.old_n.saturating_sub(h.new_n) } else { h.old_n }
+        if n == 0 { continue }
+        out.push(Gap { at: if side_by_side { h.new + h.new_n } else { h.new }, n, before, hunk: i })
+        before += n
+    }
+    out
+}
+
+pub fn extra_rows(gaps: [Gap]) -> u64 {
+    if gaps.len == 0 { 0 } else { gaps[gaps.len - 1].before + gaps[gaps.len - 1].n }
+}
+
+pub fn row_of(gaps: [Gap], line: u64) -> u64 {
+    let (lo, hi) = (0u64, gaps.len)
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if gaps[mid].at <= line { lo = mid + 1 } else { hi = mid }
+    }
+    line + extra_rows(gaps[0..lo])
+}
+
+pub fn place_of(gaps: [Gap], row: u64) -> Place {
+    let (lo, hi) = (0u64, gaps.len)
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if gaps[mid].at + gaps[mid].before <= row { lo = mid + 1 } else { hi = mid }
+    }
+    if lo == 0 { return .Line(row) }
+    let g = gaps[lo - 1]
+    let k = row - g.at - g.before
+    if k < g.n { .Extra { hunk: g.hunk, k } } else { .Line(row - g.before - g.n) }
+}
+
+/// The hunk that `line` of the new text belongs to.
+pub fn hunk_at(hunks: [Hunk], line: u64) -> Option<u64> {
+    let n = hunks_up_to(hunks, line)
+    if n > 0 && line < hunks[n - 1].new + hunks[n - 1].new_n { .Some(n - 1) } else { .None }
+}
+
+/// How many hunks start at or above `line`.
+priv fn hunks_up_to(hunks: [Hunk], line: u64) -> u64 {
+    let (lo, hi) = (0u64, hunks.len)
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if hunks[mid].new <= line { lo = mid + 1 } else { hi = mid }
+    }
+    lo
+}
+
+/// The hunk the caret is on, counting the line just below removed ones.
+pub fn hunk_near(hunks: [Hunk], line: u64) -> Option<u64> {
+    let n = hunks_up_to(hunks, line)
+    if n > 0 && line < hunks[n - 1].new + std.num.max(hunks[n - 1].new_n, 1) { .Some(n - 1) } else { .None }
+}
+
+/// The top row of a hunk, counting its removed lines.
+pub fn hunk_row(hunks: [Hunk], gaps: [Gap], hunk: u64, side_by_side: bool) -> u64 {
+    let h = hunks[hunk]
+    row_of(gaps, h.new) - if side_by_side && h.new_n > 0 { 0 } else { h.old_n }
+}
+
+/// Whether lines were removed, with nothing in their place, just above `line`.
+pub fn removed_above(hunks: [Hunk], line: u64) -> bool {
+    let n = hunks_up_to(hunks, line)
+    n > 0 && hunks[n - 1].new == line && hunks[n - 1].new_n == 0
+}
+
+/// The old line shown beside a row when the two versions are side by side.
+pub fn old_line(hunks: [Hunk], place: Place) -> Option<u64> {
+    match place {
+        .Extra { hunk, k } => .Some(hunks[hunk].old + hunks[hunk].new_n + k)
+        .Line(line) => {
+            let n = hunks_up_to(hunks, line)
+            if n == 0 { return .Some(line) }
+            let h = hunks[n - 1]
+            if line >= h.new + h.new_n { return .Some(line - h.new - h.new_n + h.old + h.old_n) }
+            if line - h.new < h.old_n { .Some(h.old + line - h.new) } else { .None }
+        }
+    }
+}
+
+/// The hunk to visit after (or before) `line`, going around at the ends.
+pub fn next_hunk(hunks: [Hunk], line: u64, back: bool) -> Option<u64> {
+    if hunks.len == 0 { return .None }
+    if back {
+        for i in 0..hunks.len { if hunks[hunks.len - 1 - i].new < line { return .Some(hunks.len - 1 - i) } }
+        return .Some(hunks.len - 1)
+    }
+    let n = hunks_up_to(hunks, line)
+    .Some(if n < hunks.len { n } else { 0 })
+}
+
+/// The bytes that differ between two versions of a line: `from..old_end` became `from..new_end`.
+/// Nothing when so little is shared that marking the whole line says it better.
+pub fn changed_part(old: str, new: str) -> Option<(u64, u64, u64)> {
+    let limit = std.num.min(old.len(), new.len())
+    let from: u64 = 0
+    while from < limit && old.byte(from) == new.byte(from) { from += 1 }
+    from = new.floor_char_boundary(from)
+    let tail: u64 = 0
+    while tail < limit - from && old.byte(old.len() - tail - 1) == new.byte(new.len() - tail - 1) { tail += 1 }
+    while !new.is_char_boundary(new.len() - tail) { tail -= 1 }
+    if (from + tail) * 3 < std.num.max(old.len(), new.len()) { return .None }
+    .Some((from, old.len() - tail, new.len() - tail))
+}
+
+/// Lines of the markers Git leaves around two versions it couldn't merge: `<<<<<<<`, `|||||||`
+/// (only with some settings), `=======` and `>>>>>>>`.
+@derive(Copy, Eq, Show)
+pub struct Conflict { pub start: u64, pub base: Option<u64>, pub mid: u64, pub end: u64 }
+
+/// Which part of a conflict a line belongs to.
+@derive(Copy, Eq, Show)
+pub enum Part { Marker, Current, Base, Incoming }
+
+priv fn is_marker(line: str, mark: u8) -> bool {
+    if line.len() < 7 || (line.len() > 7 && line.byte(7) != 32) { return false }
+    for i in 0..7 { if line.byte(i) != mark { return false } }
+    true
+}
+
+/// Whether lines `from..end` could hold a marker. Cheap enough for every keystroke.
+pub fn may_conflict(b: Buffer, from: u64, end: u64) -> bool {
+    for i in from..std.num.min(end, b.lines()) {
+        if b.starts[i] >= b.len() { continue }
+        let c = b.text().byte(b.starts[i])
+        if c == '<' || c == '|' || c == '=' || c == '>' { return true }
+    }
+    false
+}
+
+pub fn conflicts_in(b: Buffer) -> Vec<Conflict> {
+    let out: Vec<Conflict> = []
+    let start: Option<u64> = .None
+    let base: Option<u64> = .None
+    let mid: Option<u64> = .None
+    for i in 0..b.lines() {
+        if b.starts[i] >= b.len() { continue }
+        let c = b.text().byte(b.starts[i])
+        if c != '<' && c != '|' && c != '=' && c != '>' { continue }
+        let line = b.text()[b.starts[i]..b.line_end(i)]
+        if is_marker(line, '<') { start = .Some(i); base = .None; mid = .None; continue }
+        let .Some(top) = start else { continue }
+        if mid is .Some(m) {
+            if is_marker(line, '>') { out.push(Conflict { start: top, base, mid: m, end: i }); start = .None; base = .None; mid = .None }
+        } else if is_marker(line, '|') && base is .None {
+            base = .Some(i)
+        } else if is_marker(line, '=') {
+            mid = .Some(i)
+        }
+    }
+    out
+}
+
+pub fn part_of(conflicts: [Conflict], line: u64) -> Option<(u64, Part)> {
+    for i in 0..conflicts.len {
+        let c = conflicts[i]
+        if line < c.start { break }
+        if line > c.end { continue }
+        let part: Part = if line == c.start || line == c.mid || line == c.end || c.base == .Some(line) { .Marker }
+            else if line > c.mid { .Incoming }
+            else if c.base is .Some(b) && line > b { .Base }
+            else { .Current }
+        return .Some((i, part))
+    }
+    .None
+}

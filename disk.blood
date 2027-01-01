@@ -1,4 +1,4 @@
-/// Reading, watching and saving the file. This is the only place that writes to disk.
+/// Reading, watching and saving files, and listing folders. This is the only place that writes to disk.
 namespace bloodpanel
 
 /// Enough about a file to tell that something changed it.
@@ -7,8 +7,14 @@ pub struct Stamp { priv modified: i64, priv changed: i64, priv len: u64, priv in
 
 pub struct Loaded { pub text: str, pub locked: Option<str>, pub stamp: Option<Stamp> }
 
+/// The real file or folder behind `path`. `Fs.stat` alone describes a link, not what it points to.
+fn stat_real(path: str) -> Option<std.sys.Stat> needs { std.sys.Fs } {
+    let real: str = std.sys.Fs.resolve(path) ?? return .None
+    try std.sys.Fs.stat(real)
+}
+
 fn stamp_of(path: str) -> Option<Stamp> needs { std.sys.Fs } {
-    let st: Option<std.sys.Stat> = try std.sys.Fs.stat(path)
+    let st = stat_real(path)
     if st is .Some(f) { .Some(Stamp { modified: f.modified.ns, changed: f.changed.ns, len: f.len, inode: f.inode }) } else { .None }
 }
 
@@ -27,31 +33,106 @@ pub fn load(path: str) -> Result<Loaded, str> needs { std.sys.Fs } {
         }
         .Err(e) => match e.kind {
             .NotFound => .Ok(Loaded { text: "", locked: .None, stamp: .None })
-            .IsDir => .Err("$path is a folder, and BloodPanel can't open folders yet")
+            .IsDir => .Err("$path is a folder")
             .Denied | .NotPermitted => .Err("you don't have permission to read $path")
             _ => .Err("can't read $path")
         }
     }
 }
 
-pub fn open(path: str) -> Result<App, str> needs { std.sys.Fs } {
+pub fn open(path: str) -> Result<Editor, str> needs { std.sys.Fs } {
     let file = load(path)?
-    let s = App.open(path, move file.text)
+    let s = Editor.open(path, move file.text)
     s.locked = move file.locked
     s.stamp = file.stamp
+    s.check_head()
     .Ok(move s)
+}
+
+/// Opens a file, or a folder with its list showing.
+pub fn open_any(path: str) -> Result<App, str> needs { std.sys.Fs } {
+    let st = stat_real(path)
+    if !(st is .Some(f) && f.kind is .Dir) { return .Ok(App.of(open(path)?)) }
+    let a = App { root: std.sys.Fs.resolve(path) ?? return .Err("can't open $path"), list: true }
+    a.items = list_folder(a.root, 0, a.unfolded)
+    .Ok(move a)
+}
+
+/// A folder's files and folders, with the unfolded ones listed too. Folders come first.
+fn list_folder(dir: str, depth: u64, unfolded: std.Set<str>) -> Vec<Item> needs { std.sys.Fs } {
+    let out: Vec<Item> = []
+    let read: Option<Vec<std.sys.DirEntry>> = try std.sys.Fs.list(dir)
+    let entries: Vec<(bool, str, str)> = []
+    for e in read ?? [] {
+        if e.name == ".git" || e.name == ".DS_Store" { continue }
+        let kind = e.kind
+        if kind is .Symlink {
+            let st = stat_real("$dir/${e.name}")
+            if st is .Some(f) { kind = f.kind }
+        }
+        // Reading a pipe or a device could wait forever.
+        if kind is .Other { continue }
+        entries.push((!(kind is .Dir), std.text.lower(e.name), e.name.clone()))
+    }
+    entries.sort()
+    for (file, _, name) in entries {
+        let path = "$dir/$name"
+        let open = !file && unfolded.contains_str(path)
+        out.push(Item { path: path.clone(), name: name.clone(), depth, folder: !file, open })
+        if open { out.append_move(list_folder(path, depth + 1, unfolded)) }
+    }
+    out
+}
+
+/// Brings a file to the front, opening it if it isn't open yet.
+fn App.show(mut a: App, path: str, diff: bool, geo: Geo) needs { std.sys.Fs } {
+    let found: Option<u64> = .None
+    for i in 0..a.files.len() { if a.files[i].path == path { found = .Some(i) } }
+    if found is .Some(i) {
+        a.at = i
+        a.files[i].check_disk()
+        a.files[i].check_head()
+    } else {
+        match open(path) {
+            .Ok(file) => {
+                if file.stamp is .None { file.show_deleted() }
+                a.files.push(move file)
+                a.at = a.files.len() - 1
+            }
+            .Err(why) => {
+                if a.at < a.files.len() { a.files[a.at].bar = .Note("Couldn't open that file: $why.") } else { a.note = "Couldn't open that file: $why." }
+                return
+            }
+        }
+    }
+    if diff && a.files[a.at].conflicts.len() > 0 {
+        a.files[a.at].show_line(a.files[a.at].conflicts[0].start, 0, geo)
+    } else if diff && a.files[a.at].hunks.len() > 0 {
+        a.files[a.at].diffing = true
+        a.files[a.at].show_hunk(0, geo)
+    }
+}
+
+/// For a file that's in `HEAD` but not on disk: shows the last committed version, read-only.
+fn Editor.show_deleted(mut s: Editor) {
+    let .Some(b) = std.mem.take(mut s.base) else { return }
+    s.buf = move b
+    s.set_base(.None)
+    // So the comparison starts again if the file comes back.
+    s.commit = .None
+    s.locked = .Some("This file was deleted. You're reading the last committed version.")
+    s.bar = .Note("This file was deleted. You're reading the last committed version.")
 }
 
 /// Replaces the file in one step, so a crash leaves either the old version or the new one.
 fn write(path: str, text: str) -> Result<(), str> needs { std.sys.Fs, std.os.Libc } {
-    let found: Option<std.sys.Stat> = try std.sys.Fs.stat(path)
-    let .Some(st) = found else {
-        return match try std.sys.Fs.write_atomic(path, text) { .Ok(_) => .Ok(()), .Err(_) => .Err("the folder doesn't exist or can't be written to") }
+    // Write through a symlink to the file it points at, instead of replacing the link.
+    let real: str = std.sys.Fs.resolve(path) ?? return .Err("the folder doesn't exist or can't be written to")
+    let .Some(st) = stat_real(real) else {
+        return match try std.sys.Fs.write_atomic(real, text) { .Ok(_) => .Ok(()), .Err(_) => .Err("the folder doesn't exist or can't be written to") }
     }
     // Replacing a file only needs access to its folder, so check the file's own permission too.
     if st.mode != 0 && st.mode & 0o200 == 0 { return .Err("the file is read-only") }
-    // Write through a symlink to the file it points at, instead of replacing the link.
-    let real: str = std.sys.Fs.resolve(path) ?? return .Err("can't find where the link points")
     // A file with several hard links has to be written in place, or the other names keep old text.
     if st.nlink > 1 {
         return match try write_in_place(real, text) { .Ok(_) => .Ok(()), .Err(_) => .Err("the file can't be written to") }
@@ -66,7 +147,7 @@ fn write_in_place(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoE
     std.sys.Fs.truncate(fd, text.len())?
 }
 
-fn App.save(mut s: App) needs { std.sys.Fs, std.os.Libc } {
+fn Editor.save(mut s: Editor) needs { std.sys.Fs, std.os.Libc } {
     if s.locked is .Some(why) { s.bar = .Note(why.clone()); s.closing = false; return }
     if stamp_of(s.path) != s.stamp {
         s.closing = false
@@ -80,7 +161,7 @@ fn App.save(mut s: App) needs { std.sys.Fs, std.os.Libc } {
 }
 
 /// Takes the version on disk. Undo still brings back what was here before.
-fn App.reload(mut s: App) needs { std.sys.Fs } {
+fn Editor.reload(mut s: Editor) needs { std.sys.Fs } {
     match load(s.path) {
         .Ok(file) => {
             if file.text != s.buf.text() { s.sel = s.buf.adopt(file.text, s.sel) }
@@ -92,7 +173,7 @@ fn App.reload(mut s: App) needs { std.sys.Fs } {
     }
 }
 
-fn App.check_disk(mut s: App) needs { std.sys.Fs } {
+fn Editor.check_disk(mut s: Editor) needs { std.sys.Fs } {
     let now = stamp_of(s.path)
     if now == s.stamp { return }
     if now is .None {
@@ -107,14 +188,31 @@ fn App.check_disk(mut s: App) needs { std.sys.Fs } {
 }
 
 /// Carries out whatever the last message asked for.
-pub fn App.perform(mut s: App, mut cmds: ui.Cmds<Msg>, host: u64) needs { ui.WindowHost, std.sys.Fs, std.os.Libc } {
+pub fn App.perform(mut a: App, mut cmds: ui.Cmds<Msg>, host: u64) needs { ui.WindowHost, std.sys.Fs, std.os.Libc } {
+    match std.mem.take(mut a.todo) {
+        .Some(.Open { path, diff, geo }) => a.show(path, diff, geo)
+        .Some(.List) => a.items = list_folder(a.root, 0, a.unfolded)
+        _ => ()
+    }
+    if a.at >= a.files.len() { return }
+    a.files[a.at].perform(host)
+    if a.files[a.at].closing && !a.files[a.at].buf.dirty() {
+        a.files[a.at].closing = false
+        a.close_next(mut cmds)
+    }
+}
+
+fn Editor.perform(mut s: Editor, host: u64) needs { ui.WindowHost, std.sys.Fs, std.os.Libc } {
+    s.compare()
     let .Some(todo) = std.mem.take(mut s.todo) else { return }
     match todo {
         .Copy(text) => { let _ = ui.engine.host_clipboard_write(host, text) }
         .Paste => { if ui.engine.host_clipboard_read(host) is .Some(text) { s.paste(text) } }
-        .Save => { s.save(); if s.closing { cmds.quit() } }
-        .CheckDisk => s.check_disk()
+        .Save => s.save()
+        .CheckDisk => { s.check_disk(); s.check_head() }
         .Reload => s.reload()
         .KeepMine => { s.stamp = stamp_of(s.path); s.buf.mark_unsaved() }
+        .Open { .. } | .List => ()
     }
+    s.compare()
 }

@@ -15,6 +15,10 @@ pub enum Kind { Typing, Erasing, Other }
 @derive(Copy)
 priv struct Trail { priv kind: Kind, priv at: u64, priv space: bool }
 
+/// Lines `from..end` may differ from the last look, and everything below them moved by `shift` lines.
+@derive(Copy)
+pub struct Touched { pub from: u64, pub end: u64, pub shift: i64 }
+
 pub struct Buffer {
     priv doc: ui.doc.Document
     /// Byte offset where each line starts. Never empty.
@@ -30,6 +34,8 @@ pub struct Buffer {
     /// Steps away from the text as opened, and where the saved version sits on that scale.
     priv pos: i64 = 0
     priv saved: Option<i64> = .Some(0)
+    /// What edits have changed since someone last asked.
+    priv touched: Option<Touched> = .None
     /// What this file uses for line breaks and for one level of indentation.
     pub eol: str
     pub indent: str
@@ -48,6 +54,9 @@ pub fn Buffer.new(move text: str, language: str) -> Buffer {
 pub fn Buffer.text(b: Buffer) -> view str from { b } { b.doc.text() }
 
 pub fn Buffer.len(b: Buffer) -> u64 { b.doc.len() }
+
+/// Goes up with every change to the text, undo and redo included.
+pub fn Buffer.rev(b: Buffer) -> u64 { b.doc.rev() }
 
 pub fn Buffer.dirty(b: Buffer) -> bool { b.saved != .Some(b.pos) }
 
@@ -129,6 +138,10 @@ priv fn Buffer.reindex(mut b: Buffer, d: ui.doc.EditDelta) {
     for i in 0..=first { starts.push(b.starts[i]) }
     for i in d.at..d.at + d.inserted_len { if b.doc.text().byte(i) == 10 { starts.push(i + 1) } }
     let changed = starts.len()
+    let shift = changed.to_i64() - last.to_i64() - 1
+    b.touched = .Some(if b.touched is .Some(t) {
+        Touched { from: std.num.min(t.from, first), end: (std.num.max(t.end, last + 1).to_i64() + shift).to_u64(), shift: t.shift + shift }
+    } else { Touched { from: first, end: changed, shift } })
     for i in last + 1..b.starts.len() { starts.push(b.starts[i] - d.deleted_len + d.inserted_len) }
     b.starts = move starts
     for i in first..changed { b.longest = std.num.max(b.longest, b.line_end(i) - b.starts[i]) }
@@ -162,6 +175,14 @@ pub fn Buffer.adopt(mut b: Buffer, text: str, sel: ui.doc.Selection) -> ui.doc.S
 }
 
 pub fn Buffer.lines(b: Buffer) -> u64 { b.starts.len() }
+
+/// Byte offset where `line` starts, or the end of the text when there's no such line.
+pub fn Buffer.start_of(b: Buffer, line: u64) -> u64 { if line < b.starts.len() { b.starts[line] } else { b.len() } }
+
+/// The text of whole lines `from..end`, line breaks included.
+pub fn Buffer.slice(b: Buffer, from: u64, end: u64) -> view str from { b } { b.text()[b.start_of(from)..b.start_of(end)] }
+
+pub fn Buffer.take_touched(mut b: Buffer) -> Option<Touched> { std.mem.take(mut b.touched) }
 
 /// End of a line's visible text, without its line break.
 pub fn Buffer.line_end(b: Buffer, line: u64) -> u64 {

@@ -4,19 +4,25 @@ const W: f32 = 800.0
 const H: f32 = 400.0
 
 /// Feeds events through the real draw and input code, without a window.
-fn feed(mut s: App, events: Vec<ui.Input>) {
+fn feed(mut s: Editor, events: Vec<ui.Input>) {
+    let a = App.of(std.mem.replace(mut s, Editor.open("", "")))
+    feed_app(mut a, events)
+    s = a.files.remove(0) ?? Editor.open("", "")
+}
+
+fn feed_app(mut a: App, events: Vec<ui.Input>) {
     let scene = ui.Scene.open<Msg>(64, W, H)
     let shell = ui.FakeShell {}
-    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw)
+    let _ = scene.step_with(a, mut shell, ui.OutlineText {}, draw)
     for ev in events {
-        scene.input_with(mut s, ev, draw) { mut s, move msg, move cmds => on(mut s, move msg, mut cmds); move cmds }
-        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw)
+        scene.input_with(mut a, ev, draw) { mut a, move msg, move cmds => a.on(move msg, mut cmds); move cmds }
+        let _ = scene.step_with(a, mut shell, ui.OutlineText {}, draw)
     }
 }
 
 const GEO: Geo = Geo { w: 700.0, h: 400.0, cw: 8.0 }
 
-fn press(mut s: App, key: ui.KeyIn, mods: ui.Mods) { s.key(key, mods, GEO) }
+fn press(mut s: Editor, key: ui.KeyIn, mods: ui.Mods) { s.key(key, mods, GEO) }
 
 test "lines end before their line break" {
     let b = Buffer.new("ab\r\n\nc", "")
@@ -87,7 +93,7 @@ test "language comes from the extension" {
 }
 
 test "clicking, dragging and copying" {
-    let s = App.open("a.txt", "hello world\nsecond line\n")
+    let s = Editor.open("a.txt", "hello world\nsecond line\n")
     let gutter: f32 = 80.0
     feed(mut s, [.Down { x: 799.0, y: 5.0 }, .Move { x: 799.0, y: 25.0 }, .Up { x: 799.0, y: 25.0 }])
     assert s.sel.anchor == 11
@@ -101,16 +107,16 @@ test "clicking, dragging and copying" {
 }
 
 test "double-click picks a word and triple-click a line" {
-    let s = App.open("a.txt", "one two_2, three\nnext")
+    let s = Editor.open("a.txt", "one two_2, three\nnext")
     let cmds = ui.Cmds.new<Msg>()
-    on(mut s, .Press { at: 6, on: 5, extend: false, clicks: 2 }, mut cmds)
+    s.on(.Press { at: 6, on: 5, extend: false, clicks: 2 }, mut cmds)
     assert s.buf.text()[s.sel.start()..s.sel.end()] == "two_2"
-    on(mut s, .Press { at: 6, on: 5, extend: false, clicks: 3 }, mut cmds)
+    s.on(.Press { at: 6, on: 5, extend: false, clicks: 3 }, mut cmds)
     assert s.buf.text()[s.sel.start()..s.sel.end()] == "one two_2, three\n"
 }
 
 test "keyboard moves and selects" {
-    let s = App.open("a.txt", "long line\nab\nlong line")
+    let s = Editor.open("a.txt", "long line\nab\nlong line")
     press(mut s, .End, ui.Mods {})
     press(mut s, .Down, ui.Mods {})
     assert s.sel.caret == 12
@@ -128,7 +134,7 @@ test "keyboard moves and selects" {
 test "scrolling stops at both ends and the caret stays in view" {
     let text = ""
     for i in 0..500 { text.push("line $i\n") }
-    let s = App.open("a.txt", move text)
+    let s = Editor.open("a.txt", move text)
     feed(mut s, [.Wheel { x: 200.0, y: 100.0, dx: 0.0, dy: -50.0 }])
     assert s.top == 0.0
     feed(mut s, [.Wheel { x: 200.0, y: 100.0, dx: 0.0, dy: 1.0e9 }])
@@ -141,7 +147,7 @@ test "scrolling stops at both ends and the caret stays in view" {
 
 test "empty, broken and one-line files all draw" {
     for text in ["", "\n", "\r\n", "\t\t", "a\u{0}b", std.text.from_utf8_lossy([255, 254, 65])] {
-        let s = App.open("x.json", text.clone())
+        let s = Editor.open("x.json", text.clone())
         feed(mut s, [.Down { x: 300.0, y: 300.0 }, .Up { x: 300.0, y: 300.0 }])
         assert !s.buf.dirty()
         assert s.sel.caret <= s.buf.len()

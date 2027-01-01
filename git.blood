@@ -1,0 +1,185 @@
+/// Reads what Git knows about a file and a folder, and watches the folder. Never writes to it.
+namespace bloodpanel
+
+/// `ui.WindowHost` can't be used off the main thread, but this one call is made for it
+/// (https://github.com/anomalyco/blood/issues/13182).
+priv shareable extern service Waker {
+    fn post_event(host: u64, kind: u64, mods: u64, a: i64, b: i64) -> u64 = "blood_ui_post_event"
+}
+/// An event the window ignores, apart from waking up.
+const EV_WAKE: u64 = 999
+
+/// The largest file to compare with `HEAD`. Git itself stops comparing text at this size.
+const MOST_BYTES: u64 = 536_870_912
+
+fn repo_of(dir: str) -> Option<git.Repo> needs { std.sys.Fs } {
+    let repo: Option<git.Repo> = try git.open(dir)
+    if repo is .Some(r) && r.bare { .None } else { move repo }
+}
+
+fn commit_of(repo: git.Repo) -> Option<str> needs { std.sys.Fs } {
+    let head: Option<Option<git.Oid>> = try git.refs.resolve_head(repo)
+    if head is .Some(.Some(oid)) { .Some(oid.to_hex()) } else { .None }
+}
+
+/// The file as of `HEAD`, or nothing when it isn't there or isn't text.
+fn head_text(repo: git.Repo, name: str) -> Option<str> needs { std.sys.Fs } {
+    let store: Option<git.object.Store> = try git.object.Store.open(repo)
+    let .Some(st) = store else { return .None }
+    st.max_object_bytes = MOST_BYTES
+    let oid: Option<git.Oid> = try git.rev.rev_parse(repo, mut st, "HEAD:${repo.prefix}$name")
+    let .Some(id) = oid else { return .None }
+    let blob: Option<Vec<u8>> = try st.read_blob(id)
+    let .Some(bytes) = move blob else { return .None }
+    if diff.is_binary(bytes) || !(try std.bytes.validate_utf8(bytes)).is_ok() { return .None }
+    let text = bytes.into_str_lossy()
+    // Git LFS keeps a short pointer in place of the real file.
+    if text.starts_with("version https://git-lfs") { .None } else { .Some(move text) }
+}
+
+/// Reads the `HEAD` version again if there's been a commit, checkout or reset since last time.
+fn Editor.check_head(mut s: Editor) needs { std.sys.Fs } {
+    if s.locked is .Some(_) { return }
+    let dir: str = std.path.parent(s.path) ?? "."
+    let .Some(repo) = repo_of(if dir == "" { "." } else { dir }) else {
+        if s.commit is .Some(_) { s.commit = .None; s.set_base(.None) }
+        return
+    }
+    let now = commit_of(repo)
+    if now == s.commit { return }
+    s.commit = move now
+    // Git stores where a link points, not the text it leads to.
+    let st: Option<std.sys.Stat> = try std.sys.Fs.lstat(s.path)
+    let link = if st is .Some(f) { f.kind is .Symlink } else { false }
+    s.set_base(if link { .None } else { head_text(repo, s.name) })
+}
+
+/// `git.status` gives up on a whole folder when it has to read a tracked file over 64 MB. This asks
+/// the same questions one file at a time, and reads the big ones itself.
+fn look_closely(repo: git.Repo) -> Vec<Change> needs { std.sys.Fs } fails { git.Error, git.index.Error, std.sys.IoError } {
+    let found: std.Map<str, str> = std.Map.new()
+    let store = git.object.Store.open(repo)?
+    let head: Option<git.Oid> = if git.refs.resolve_head(repo)? is .Some(id) { .Some(store.peel_to_tree(id)?) } else { .None }
+    let ix = git.index.read_with(repo.git_dir, git.index.Options.all_with_oids())?
+    for d in git.diff.diff_tree_to_index(mut store, head, ix, git.diff.TreeDiffOptions.default())? {
+        found.insert(d.path.clone(), match d.kind { .Added => "A", .Deleted => "D", _ => "M" })
+    }
+    // Lets Git's own file times vouch for the files that haven't been touched.
+    let written = std.sys.Fs.stat(repo.index_path())?.modified.ns / 1_000_000_000
+    for i in 0..ix.len() {
+        let .Some(e) = ix.entry(i) else { continue }
+        let path = std.text.from_utf8_lossy(e.path(ix))
+        if !e.stage0() { found.insert(move path, "!"); continue }
+        let asked: Option<Option<git.diff.FileDiff>> = try git.diff.check_worktree_entry(repo, ix, i, written)
+        let gone = false
+        if asked is .Some(.None) { continue }
+        if asked is .Some(.Some(d)) { gone = d.kind is .Deleted }
+        else {
+            let bytes = std.sys.Fs.read("${repo.root}/$path")?
+            if ix.entry_oid(i) == .Some(git.Oid.hash_object(ix.object, .Blob, bytes)) { continue }
+        }
+        let added = found.get_cloned_str(path) == .Some("A")
+        // Staged as new and then deleted again, so it's in neither version.
+        if added && gone { found.remove(path) } else if !added { found.insert(move path, if gone { "D" } else { "M" }) }
+    }
+    let out: Vec<Change> = []
+    for path in found.keys() { out.push(Change { path: path.clone(), letter: found.get_cloned_str(path) ?? "M" }) }
+    let options = walk.Options.from_strs([repo.root.clone()])
+    options.hidden = true
+    options.ignore.no_ignore_dot = true
+    let w = walk.Walk.new(move options)
+    while w.next() is .Some(e) {
+        if e.kind is .Dir { continue }
+        let path = e.rel.to_str_lossy()
+        if ix.find(path) is .None { out.push(Change { path: move path, letter: "U" }) }
+    }
+    out
+}
+
+/// Everything under `root` that differs from `HEAD`, sorted by path.
+fn look(root: str) -> Fresh needs { std.sys.Fs } {
+    let out = Fresh { changes: [], branch: "" }
+    let .Some(repo) = repo_of(root) else { return out }
+    let branch: Option<Option<str>> = try git.refs.head_branch(repo)
+    out.branch = if branch is .Some(.Some(name)) { name.clone() } else if commit_of(repo) is .Some(hex) { hex[0..7].clone() } else { "" }
+    let found: Option<Vec<git.status.Entry>> = try git.status.status(repo, git.status.Options.default())
+    let all: Vec<Change> = []
+    if found is .None {
+        let slow: Option<Vec<Change>> = try look_closely(repo)
+        out.failed = slow is .None
+        all = move slow ?? []
+    }
+    for e in found ?? [] {
+        // Staged as new and then deleted again, so it's in neither version.
+        if e.index is .Added && e.worktree is .Deleted { continue }
+        let letter = if !(e.conflict is .None) { "!" }
+            else if e.worktree is .Untracked { "U" }
+            else if e.index is .Added || e.worktree is .Added { "A" }
+            else if e.index is .Deleted || e.worktree is .Deleted { "D" }
+            else { "M" }
+        all.push(Change { path: e.path.clone(), letter: letter.clone() })
+    }
+    let tidy = settle(move all, repo, root)
+    Fresh { changes: move tidy.changes, ..out }
+}
+
+/// Sorts changes, drops the ones outside `root` and gives each file a single letter.
+fn settle(move all: Vec<Change>, repo: git.Repo, root: str) -> Fresh {
+    let out = Fresh { changes: [], branch: "" }
+    all.sort_by { a, b => std.text.cmp(a.path, b.path) }
+    for c in all {
+        if !c.path.starts_with(repo.prefix) { continue }
+        let path = "$root/${c.path[repo.prefix.len()..c.path.len()]}"
+        let n = out.changes.len()
+        // Taken out of Git but still on disk: Git lists it twice, and against `HEAD` it's one change.
+        if n > 0 && out.changes[n - 1].path == path { out.changes[n - 1].letter = "M" } else { out.changes.push(Change { path: move path, letter: c.letter.clone() }) }
+    }
+    out
+}
+
+/// Whether a change on disk can alter the file list or Git's answer. Git rewrites plenty of its own
+/// files that can't.
+fn matters(path: str) -> bool {
+    let at: u64 = std.text.find(path, "/.git/") ?? return true
+    let inner = path[at + 6..path.len()]
+    if inner.ends_with(".lock") { return false }
+    inner.ends_with("HEAD") || inner.ends_with("index") || inner.contains("refs/") || inner == "info/exclude"
+}
+
+/// Looks at `root`, sends what it found and wakes the window. False once nobody is listening.
+fn tell(root: str, host: u64, out: std.sync.Sink<Fresh>) -> bool needs { std.sys.Fs, std.sys.Clock, Waker } {
+    let clock = std.time.Timer.start()
+    if !(out.send(look(root)) is .Ok(_)) { return false }
+    let _ = Waker.post_event(host, EV_WAKE, 0, 0, 0)
+    // A build or an install changes files nonstop, so never spend more than a fifth of the time looking.
+    std.sys.Clock.sleep(std.time.millis(std.num.max((clock.elapsed_ns() / 250_000).to_i64(), 100)))
+    true
+}
+
+/// Runs on its own thread for as long as the window is open, and looks again when something changes.
+fn follow(root: str, host: u64, out: std.sync.Sink<Fresh>) needs { std.sys.Fs, std.sys.Clock, std.os.Libc, Waker } {
+    let opened: Option<watch.Watch> = try watch.Watch.open(watch.Config.new())
+    let .Some(w) = move opened else {
+        while tell(root, host, out) { std.sys.Clock.sleep(std.time.seconds(5)) }
+        return
+    }
+    defer w.close()
+    let _ = w.attach(root)
+    // The Git folder is somewhere else when `root` is a subfolder or an extra worktree.
+    if repo_of(root) is .Some(repo) && !repo.git_dir.starts_with("$root/") {
+        let _ = w.attach(repo.git_dir)
+        if repo.common_dir != repo.git_dir { let _ = w.attach(repo.common_dir) }
+    }
+    while tell(root, host, out) {
+        let changed = false
+        while !changed {
+            let events: Vec<watch.Event> = []
+            let lost: Vec<watch.Overflow> = []
+            let got: Option<u64> = try w.next_batch(mut events, 60_000)
+            // Without a working watcher, look every few seconds instead.
+            if got is .None { std.sys.Clock.sleep(std.time.seconds(5)); changed = true }
+            if w.take_overflow(mut lost) > 0 { changed = true }
+            for e in events { if matters(e.path) { changed = true } }
+        }
+    }
+}

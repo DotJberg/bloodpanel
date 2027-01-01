@@ -1,0 +1,583 @@
+/// One open file, and how it responds to the mouse and the keyboard. No I/O: anything that touches
+/// the outside world is left in `Editor.todo` for `disk.blood` to carry out.
+namespace bloodpanel
+
+pub const LINE_H: f32 = 20.0
+
+/// A question or message shown under the text.
+pub enum Bar {
+    None
+    Note(str)
+    /// Closing with unsaved edits.
+    Closing
+    /// The file changed on disk while there are unsaved edits here.
+    Changed
+}
+
+/// Work for the outside world.
+pub enum Todo {
+    /// Show a file, with its changes when `diff` is set.
+    Open { path: str, diff: bool, geo: Geo }
+    /// Read the folders shown in the file list again.
+    List
+    Copy(str)
+    Paste
+    Save
+    CheckDisk
+    Reload
+    KeepMine
+}
+
+pub struct Editor {
+    pub path: str
+    pub name: str
+    pub buf: Buffer
+    /// The file as last read or written, to notice when something else changes it.
+    pub stamp: Option<Stamp> = .None
+    /// Why this file can't be edited, if it can't.
+    pub locked: Option<str> = .None
+    pub sel: ui.doc.Selection = ui.doc.Selection {}
+    /// Scroll position in points. f64 because f32 loses precision a few hundred thousand lines down.
+    pub top: f64 = 0.0
+    pub left: f64 = 0.0
+    /// Column that Up and Down try to return to.
+    priv goal: Option<u64> = .None
+    pub dragging: bool = false
+    /// Text an input method is still composing, such as an accent or Japanese.
+    pub composing: str = ""
+    pub bar: Bar = .None
+    pub todo: Option<Todo> = .None
+    /// Close the window once the save in progress succeeds.
+    pub closing: bool = false
+    /// The user chose to close without saving this file.
+    pub let_go: bool = false
+    /// The file as of Git's `HEAD`, when it's there, and the commit that came from.
+    pub base: Option<Buffer> = .None
+    pub commit: Option<str> = .None
+    /// Changes since `base`, with where their removed lines go in one column and side by side.
+    pub hunks: Vec<Hunk> = []
+    priv inline_gaps: Vec<Gap> = []
+    priv side_gaps: Vec<Gap> = []
+    priv compared: Option<u64> = .None
+    /// Show removed lines too.
+    pub diffing: bool = false
+    /// The selection in the old version, and whether it's the one in use. It can be copied but not edited.
+    pub old_sel: ui.doc.Selection = ui.doc.Selection {}
+    pub on_old: bool = false
+    /// Places where Git left two versions for someone to choose from.
+    pub conflicts: Vec<Conflict> = []
+}
+
+/// Which side of a conflict to keep.
+@derive(Copy)
+pub enum Keep { Current, Incoming, Both }
+
+/// Size of the text area and of one character, in points. `wide` when two versions fit side by side.
+@derive(Copy)
+pub struct Geo { pub w: f32, pub h: f32, pub cw: f32, pub wide: bool = false }
+
+pub enum Msg {
+    Focus
+    Wheel { dx: f32, dy: f32, geo: Geo }
+    /// `at` is the nearest gap between characters, `on` the character under the pointer.
+    /// `old` when it's in the version from `HEAD`.
+    Press { at: u64, on: u64, extend: bool, clicks: u32, old: bool = false }
+    Drag { at: u64, geo: Geo, row: u64 }
+    Release
+    Key { key: ui.KeyIn, mods: ui.Mods, geo: Geo }
+    Type { text: str, geo: Geo }
+    Compose(str)
+    Tick
+    CloseAsked
+    /// Buttons in the bar.
+    SaveAndClose
+    CloseAnyway
+    Reload
+    KeepMine
+    Dismiss
+    ToggleDiff(Geo)
+    NextChange { back: bool, geo: Geo }
+    /// Puts the old lines back in place of a change.
+    Revert { hunk: u64, geo: Geo }
+    Resolve { keep: Keep, geo: Geo }
+    /// A click in the file list.
+    Open { path: str, diff: bool, geo: Geo }
+    Fold(str)
+    ScrollList { dy: f32, h: f32 }
+    ToggleList
+    /// Goes to the file list, or back to the text.
+    FocusList
+    ListFocus(bool)
+    ListKey { key: ui.KeyIn, geo: Geo, h: f32 }
+    /// The pointer is over the list's edge, or is dragging it.
+    Edge { over: bool, held: bool }
+    ListWidth(f32)
+    Fresh(Fresh)
+}
+
+pub fn Editor.open(path: str, move text: str) -> Editor {
+    Editor { path: path.clone(), name: std.path.file_name(path) ?? path.clone(), buf: Buffer.new(move text, language_of(path)) }
+}
+
+/// Works out what changed since `HEAD`, if the text is different from last time.
+pub fn Editor.compare(mut s: Editor) {
+    let rev = s.buf.rev()
+    if s.compared == .Some(rev) { return }
+    let edited = s.buf.take_touched()
+    let fresh = s.compared is .None
+    s.compared = .Some(rev)
+    let (from, end) = if !fresh && edited is .Some(t) { (t.from, t.end) } else { (0u64, s.buf.lines()) }
+    if !s.conflicts.is_empty() || may_conflict(s.buf, from, end) { s.conflicts = conflicts_in(s.buf) }
+    s.hunks = if s.base is .Some(b) {
+        if !fresh && edited is .Some(t) { compare_again(s.hunks, b, s.buf, t) } else { compare(b.text(), s.buf.text()) }
+    } else { [] }
+    s.inline_gaps = gaps_for(s.hunks, false)
+    s.side_gaps = gaps_for(s.hunks, true)
+}
+
+/// Sets what the text is compared with.
+pub fn Editor.set_base(mut s: Editor, move text: Option<str>) {
+    s.base = if move text is .Some(t) {
+        // Git can store plain line breaks for a file that has Windows ones on disk.
+        let same = if s.buf.eol == "\r\n" && !t.contains("\r\n") { t.replace("\n", "\r\n") } else { move t }
+        .Some(Buffer.new(move same, language_of(s.path)))
+    } else { .None }
+    s.old_sel = ui.doc.Selection {}
+    s.on_old = false
+    s.compared = .None
+    s.compare()
+}
+
+pub fn Editor.gaps(s: Editor, geo: Geo) -> [Gap] from { s } {
+    if !s.diffing { s.inline_gaps[0..0] } else if geo.wide { s.side_gaps[0..s.side_gaps.len()] } else { s.inline_gaps[0..s.inline_gaps.len()] }
+}
+
+/// The line at `row`, or the nearest one below when the row shows a removed line.
+pub fn Editor.line_at(s: Editor, row: u64, geo: Geo) -> u64 {
+    let last = s.buf.lines() - 1
+    match place_of(s.gaps(geo), row) {
+        .Line(line) => std.num.min(line, last)
+        .Extra { hunk, .. } => std.num.min(s.hunks[hunk].new + if geo.wide { s.hunks[hunk].new_n } else { 0 }, last)
+    }
+}
+
+/// The same for the old version.
+pub fn Editor.old_line_at(s: Editor, row: u64, geo: Geo) -> u64 {
+    let .Some(old) = s.base else { return 0 }
+    let place = place_of(s.gaps(geo), row)
+    let found = match place {
+        .Extra { hunk, k } if !geo.wide => s.hunks[hunk].old + k
+        // A new line with no old one beside it counts as just below the removed lines.
+        .Line(line) => match hunk_at(s.hunks, line) {
+            .Some(i) => s.hunks[i].old + if geo.wide { std.num.min(line - s.hunks[i].new, s.hunks[i].old_n) } else { s.hunks[i].old_n }
+            .None => old_line(s.hunks, place) ?? 0
+        }
+        _ => old_line(s.hunks, place) ?? 0
+    }
+    std.num.min(found, old.lines() - 1)
+}
+
+/// The hunk whose top row is `row`, which is where its revert button goes.
+pub fn Editor.revert_at(s: Editor, row: u64, geo: Geo) -> Option<u64> {
+    if !s.diffing { return .None }
+    let i: u64 = match place_of(s.gaps(geo), row) { .Extra { hunk, .. } => hunk, .Line(line) => hunk_at(s.hunks, line) ?? return .None }
+    if hunk_row(s.hunks, s.gaps(geo), i, geo.wide) == row { .Some(i) } else { .None }
+}
+
+/// Puts the old lines back in place of a change, as one undo step.
+fn Editor.revert(mut s: Editor, hunk: u64, geo: Geo) {
+    s.compare()
+    if hunk >= s.hunks.len() { return }
+    let h = s.hunks[hunk]
+    let text = if s.base is .Some(old) { old.slice(h.old, h.old + h.old_n).clone() } else { return }
+    s.on_old = false
+    s.buf.end_step()
+    s.edit(ui.doc.Selection { anchor: s.buf.start_of(h.new), caret: s.buf.start_of(h.new + h.new_n) }, text, .Other)
+    if s.locked is .Some(_) { return }
+    s.move_to(s.buf.start_of(h.new), false)
+    s.goal = .None
+    s.reveal(geo)
+}
+
+/// The conflict the caret is in, or else the next one.
+pub fn Editor.conflict(s: Editor) -> u64 {
+    let line = s.buf.line_of(s.sel.caret)
+    for i in 0..s.conflicts.len() { if s.conflicts[i].end >= line { return i } }
+    0
+}
+
+/// Replaces a conflict, markers included, with the side or sides to keep.
+fn Editor.resolve(mut s: Editor, keep: Keep, geo: Geo) {
+    s.compare()
+    if s.conflicts.is_empty() { return }
+    let c = s.conflicts[s.conflict()]
+    let text = ""
+    if !(keep is .Incoming) { text.push(s.buf.slice(c.start + 1, c.base ?? c.mid)) }
+    if !(keep is .Current) { text.push(s.buf.slice(c.mid + 1, c.end)) }
+    s.on_old = false
+    s.buf.end_step()
+    s.edit(ui.doc.Selection { anchor: s.buf.start_of(c.start), caret: s.buf.start_of(c.end + 1) }, text, .Other)
+    if s.locked is .Some(_) { return }
+    s.move_to(s.buf.start_of(c.start), false)
+    s.goal = .None
+    s.compare()
+    if s.conflicts.is_empty() {
+        s.reveal(geo)
+        s.bar = .Note("That was the last conflict in this file. Save it, then run git add to tell Git it's settled.")
+    } else { s.show_line(s.conflicts[s.conflict()].start, 0, geo) }
+}
+
+/// Goes to the next or previous conflict, or change when there are no conflicts.
+fn Editor.next_change(mut s: Editor, back: bool, geo: Geo) {
+    s.compare()
+    let line = s.buf.line_of(s.sel.caret)
+    let n = s.conflicts.len()
+    if n > 0 {
+        let i = s.conflict()
+        let to = if back { (i + n - 1) % n } else if s.conflicts[i].start <= line && line <= s.conflicts[i].end { (i + 1) % n } else { i }
+        s.show_line(s.conflicts[to].start, 0, geo)
+    } else if next_hunk(s.hunks, line, back) is .Some(hunk) { s.show_hunk(hunk, geo) }
+}
+
+fn Editor.toggle_diff(mut s: Editor, geo: Geo) {
+    s.compare()
+    s.on_old = false
+    // Keep the same line at the top.
+    let line = s.line_at(first_row(s, geo), geo)
+    let off = s.top - row_of(s.gaps(geo), line).to_f64() * LINE_H.to_f64()
+    s.diffing = !s.diffing
+    s.top = row_of(s.gaps(geo), line).to_f64() * LINE_H.to_f64() + off
+    s.clamp(geo)
+}
+
+/// Puts the caret on a hunk and scrolls it into view with a little room above.
+pub fn Editor.show_hunk(mut s: Editor, hunk: u64, geo: Geo) {
+    s.show_line(std.num.min(s.hunks[hunk].new, s.buf.lines() - 1), if s.diffing && !geo.wide { s.hunks[hunk].old_n } else { 0 }, geo)
+}
+
+/// Puts the caret on `line` and scrolls so it's near the top, below `above` rows that matter too.
+pub fn Editor.show_line(mut s: Editor, line: u64, above: u64, geo: Geo) {
+    let start = s.buf.starts[line]
+    s.on_old = false
+    s.move_to(start, false)
+    s.goal = .None
+    let row = row_of(s.gaps(geo), line).saturating_sub(above)
+    s.top = row.saturating_sub(4).to_f64() * LINE_H.to_f64()
+    s.left = 0.0
+    s.clamp(geo)
+}
+
+pub fn Editor.clamp(mut s: Editor, geo: Geo) {
+    s.compare()
+    let total = s.buf.lines() + extra_rows(s.gaps(geo))
+    let tall = total.to_f64() * LINE_H.to_f64() + LINE_H.to_f64() - geo.h.to_f64()
+    // ponytail: longest line in bytes, not columns, so sideways scrolling can overshoot non-ASCII text
+    let wide = (s.buf.longest + 8).to_f64() * geo.cw.to_f64() - geo.w.to_f64()
+    s.top = std.num.clamp(s.top, 0.0, std.num.max(tall, 0.0))
+    s.left = std.num.clamp(s.left, 0.0, std.num.max(wide, 0.0))
+    let last = first_row(s, geo) + rows(geo)
+    s.buf.prepare(s.line_at(last, geo))
+    if !s.diffing { return }
+    let old = old_line(s.hunks, place_of(s.gaps(geo), last)) ?? 0
+    if std.mem.take(mut s.base) is .Some(b) {
+        b.prepare(std.num.min(old, b.lines() - 1))
+        s.base = .Some(move b)
+    }
+}
+
+pub fn first_row(s: Editor, geo: Geo) -> u64 {
+    std.num.min((s.top / LINE_H.to_f64()).to_u64(), s.buf.lines() + extra_rows(s.gaps(geo)) - 1)
+}
+
+pub fn rows(geo: Geo) -> u64 { (geo.h / LINE_H).to_u64() + 2 }
+
+fn Editor.reveal(mut s: Editor, geo: Geo) {
+    s.compare()
+    let line = s.buf.line_of(s.sel.caret)
+    s.reveal_at(row_of(s.gaps(geo), line), s.buf.col_of(line, s.sel.caret), geo)
+}
+
+fn Editor.reveal_at(mut s: Editor, row: u64, col: u64, geo: Geo) {
+    let y = row.to_f64() * LINE_H.to_f64()
+    if y < s.top { s.top = y }
+    if y + LINE_H.to_f64() > s.top + geo.h.to_f64() { s.top = y + LINE_H.to_f64() - geo.h.to_f64() }
+    let x = col.to_f64() * geo.cw.to_f64()
+    let edge = geo.cw.to_f64() * 4.0
+    if x < s.left + edge { s.left = x - edge }
+    if x + edge > s.left + geo.w.to_f64() { s.left = x + edge - geo.w.to_f64() }
+    s.clamp(geo)
+}
+
+fn Editor.move_to(mut s: Editor, at: u64, extend: bool) {
+    s.buf.end_step()
+    s.sel.caret = at
+    if !extend { s.sel.anchor = at }
+}
+
+/// Moves the caret by `count` lines, up when negative.
+fn Editor.move_rows(mut s: Editor, count: i64, extend: bool) {
+    let up = count < 0
+    let line = s.buf.line_of(s.sel.caret)
+    let col = s.goal ?? s.buf.col_of(line, s.sel.caret)
+    let last = s.buf.lines() - 1
+    if up && line == 0 {
+        s.move_to(0, extend)
+    } else if !up && line == last {
+        s.move_to(s.buf.len(), extend)
+    } else {
+        let to = if up { line.saturating_sub((-count).to_u64()) } else { std.num.min(line + count.to_u64(), last) }
+        s.move_to(s.buf.byte_at(to, col.to_f32()), extend)
+    }
+    s.goal = .Some(col)
+}
+
+/// Replaces the selection, or `sel` when given, unless the file is locked.
+fn Editor.edit(mut s: Editor, sel: ui.doc.Selection, text: str, kind: Kind) {
+    if s.locked is .Some(why) { s.bar = .Note(why.clone()); return }
+    if s.buf.edit(sel, text, kind) is .Some(at) { s.sel = ui.doc.Selection { anchor: at, caret: at } }
+}
+
+/// Replaces whatever is selected.
+fn Editor.put(mut s: Editor, text: str, kind: Kind) {
+    let sel = s.sel
+    s.edit(sel, text, kind)
+}
+
+/// Deletes the selection, or everything between the caret and `to`.
+fn Editor.erase(mut s: Editor, to: u64) {
+    let from = s.sel.caret
+    if s.sel.is_empty() { s.edit(ui.doc.Selection { anchor: from, caret: to }, "", .Erasing) }
+    else { s.put("", .Other) }
+}
+
+/// Inserts text from outside, using this file's own line breaks.
+pub fn Editor.paste(mut s: Editor, text: str) {
+    let clean = text.replace("\r\n", "\n").replace("\r", "\n").replace("\n", s.buf.eol)
+    s.put(clean, .Other)
+}
+
+/// Starts a new line at the same indentation.
+fn Editor.enter(mut s: Editor) {
+    let from = s.buf.starts[s.buf.line_of(s.sel.start())]
+    let to = from
+    while to < s.sel.start() && (s.buf.text().byte(to) == 32 || s.buf.text().byte(to) == 9) { to += 1 }
+    let text = "${s.buf.eol}${s.buf.text()[from..to]}"
+    s.put(text, .Other)
+}
+
+/// The lines the selection touches. A selection that stops at the start of a line leaves it out.
+fn Editor.touched(s: Editor) -> (u64, u64) {
+    let first = s.buf.line_of(s.sel.start())
+    let last = s.buf.line_of(s.sel.end())
+    if last > first && s.sel.end() == s.buf.starts[last] { (first, last - 1) } else { (first, last) }
+}
+
+/// Moves whole lines in or out by one level, as a single undo step.
+fn Editor.shift_lines(mut s: Editor, out: bool) {
+    let (first, last) = s.touched()
+    let from = s.buf.starts[first]
+    let end = s.buf.line_end(last)
+    let text = ""
+    for line in first..=last {
+        let start = s.buf.starts[line]
+        let stop = if line == last { end } else { s.buf.starts[line + 1] }
+        if out {
+            let cut: u64 = 0
+            if start < stop && s.buf.text().byte(start) == 9 { cut = 1 }
+            else { while cut < s.buf.indent.len() && start + cut < stop && s.buf.text().byte(start + cut) == 32 { cut += 1 } }
+            text.push(s.buf.text()[start + cut..stop])
+        } else {
+            if s.buf.line_end(line) > start { text.push(s.buf.indent) }
+            text.push(s.buf.text()[start..stop])
+        }
+    }
+    let size = text.len()
+    let caret = s.sel.is_empty()
+    let to_end = end.saturating_sub(s.sel.end())
+    s.edit(ui.doc.Selection { anchor: from, caret: end }, text, .Other)
+    if s.locked is .None {
+        if caret { let at = std.num.max(from + size - std.num.min(to_end, size), from); s.sel = ui.doc.Selection { anchor: at, caret: at } }
+        else { s.sel = ui.doc.Selection { anchor: from, caret: from + size } }
+    }
+}
+
+fn Editor.tab(mut s: Editor, out: bool) {
+    let (first, last) = s.touched()
+    if out || first != last { s.shift_lines(out); return }
+    if s.buf.indent == "\t" { s.put("\t", .Typing); return }
+    // Fill up to the next level, so columns line up.
+    let size = s.buf.indent.len()
+    let col = s.buf.col_of(first, s.sel.start())
+    s.put(std.text.repeat(" ", size - col % size), .Typing)
+}
+
+/// The selection, or the caret's whole line when nothing is selected.
+fn grab(b: Buffer, sel: ui.doc.Selection) -> ui.doc.Selection {
+    if !sel.is_empty() { return sel }
+    let line = b.line_of(sel.caret)
+    ui.doc.Selection { anchor: b.starts[line], caret: b.start_of(line + 1) }
+}
+
+/// What a press selects: a caret, a word on the second click, or a line on the third.
+fn pick(b: Buffer, sel: ui.doc.Selection, at: u64, on: u64, extend: bool, clicks: u32) -> ui.doc.Selection {
+    if clicks == 2 {
+        let (lo, hi) = b.word(on)
+        return ui.doc.Selection { anchor: lo, caret: hi }
+    }
+    if clicks >= 3 { return grab(b, ui.doc.Selection { anchor: at, caret: at }) }
+    ui.doc.Selection { anchor: if extend { sel.anchor } else { at }, caret: at }
+}
+
+/// Handles a key while the old version has the selection. True when that's all there is to do.
+fn Editor.old_key(mut s: Editor, key: ui.KeyIn, mods: ui.Mods) -> bool {
+    let .Some(old) = s.base else { s.on_old = false; return false }
+    match key {
+        .Char { ch } if mods.cmd => match ch {
+            'c' | 'C' => {
+                let part = grab(old, s.old_sel)
+                if !part.is_empty() { s.todo = .Some(.Copy(old.text()[part.start()..part.end()].clone())) }
+                return true
+            }
+            'a' | 'A' => { s.old_sel = ui.doc.Selection { anchor: 0, caret: old.len() }; return true }
+            'x' | 'X' | 'v' | 'V' => { s.say_old(); return true }
+            'z' | 'Z' => s.on_old = false
+            _ => ()
+        }
+        .Enter | .Tab | .Backspace | .Delete => { s.say_old(); return true }
+        .Space if !mods.cmd && !mods.ctrl => { s.say_old(); return true }
+        .Char { .. } | .Space | .F { .. } => ()
+        // Moving the caret goes back to the file itself.
+        _ => s.on_old = false
+    }
+    false
+}
+
+fn Editor.say_old(mut s: Editor) {
+    s.bar = .Note("This side is the last committed version, so it can't be edited. Click your version to type there.")
+}
+
+fn Editor.shortcut(mut s: Editor, ch: u32, shift: bool) {
+    match ch {
+        'a' | 'A' => { s.buf.end_step(); s.sel = ui.doc.Selection { anchor: 0, caret: s.buf.len() } }
+        'c' | 'C' => {
+            let part = grab(s.buf, s.sel)
+            if !part.is_empty() { s.todo = .Some(.Copy(s.buf.text()[part.start()..part.end()].clone())) }
+        }
+        'x' | 'X' => {
+            let part = grab(s.buf, s.sel)
+            if !part.is_empty() {
+                s.todo = .Some(.Copy(s.buf.text()[part.start()..part.end()].clone()))
+                s.edit(part, "", .Other)
+            }
+        }
+        'v' | 'V' => s.todo = .Some(.Paste)
+        's' | 'S' => s.todo = .Some(.Save)
+        'z' | 'Z' => {
+            let at = if shift { s.buf.redo() } else { s.buf.undo() }
+            if at is .Some(c) { s.sel = ui.doc.Selection { anchor: c, caret: c } }
+        }
+        _ => ()
+    }
+}
+
+fn Editor.key(mut s: Editor, key: ui.KeyIn, mods: ui.Mods, geo: Geo) {
+    if s.on_old && s.old_key(key, mods) { return }
+    let shift = mods.shift
+    let at = s.sel.caret
+    let line = s.buf.line_of(at)
+    let page = std.num.max((geo.h / LINE_H).to_i64(), 2) - 1
+    let vertical = false
+    match key {
+        .F { n } => {
+            if n == 7 { s.next_change(shift, geo) }
+            return
+        }
+        .Char { ch } => {
+            if !mods.cmd { return }
+            if ch == 'd' || ch == 'D' { s.toggle_diff(geo); return }
+            s.shortcut(ch, shift)
+            // Copying or selecting everything shouldn't scroll the page away.
+            if ch != 'z' && ch != 'Z' && ch != 'x' && ch != 'X' { return }
+        }
+        .Space => { if mods.cmd || mods.ctrl { return }; s.put(" ", .Typing) }
+        .Enter => s.enter()
+        .Tab => s.tab(shift)
+        .Backspace => s.erase(if mods.cmd { s.buf.starts[line] } else if mods.opt { s.buf.word_left(at) } else { s.buf.left(at) })
+        .Delete => s.erase(if mods.cmd { s.buf.line_end(line) } else if mods.opt { s.buf.word_right(at) } else { s.buf.right(at) })
+        .Escape => {
+            if s.bar is .None { s.move_to(at, false) } else { s.bar = .None; s.closing = false }
+        }
+        .Up => { if mods.cmd { s.move_to(0, shift) } else { vertical = true; s.move_rows(-1, shift) } }
+        .Down => { if mods.cmd { s.move_to(s.buf.len(), shift) } else { vertical = true; s.move_rows(1, shift) } }
+        .PageUp => { vertical = true; s.move_rows(-page, shift) }
+        .PageDown => { vertical = true; s.move_rows(page, shift) }
+        .Left => {
+            if mods.cmd { s.move_to(s.buf.starts[line], shift) }
+            else if mods.opt { s.move_to(s.buf.word_left(at), shift) }
+            else if !shift && !s.sel.is_empty() { s.move_to(s.sel.start(), false) }
+            else { s.move_to(s.buf.left(at), shift) }
+        }
+        .Right => {
+            if mods.cmd { s.move_to(s.buf.line_end(line), shift) }
+            else if mods.opt { s.move_to(s.buf.word_right(at), shift) }
+            else if !shift && !s.sel.is_empty() { s.move_to(s.sel.end(), false) }
+            else { s.move_to(s.buf.right(at), shift) }
+        }
+        .Home => s.move_to(s.buf.starts[line], shift)
+        .End => s.move_to(s.buf.line_end(line), shift)
+        _ => return
+    }
+    if !vertical { s.goal = .None }
+    s.reveal(geo)
+}
+
+pub fn Editor.on(mut s: Editor, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    match msg {
+        .Focus => cmds.focus(EDITOR())
+        .Wheel { dx, dy, geo } => {
+            s.top += dy.to_f64()
+            s.left += dx.to_f64()
+            s.clamp(geo)
+        }
+        .Press { at, on, extend, clicks, old } => {
+            s.goal = .None
+            s.dragging = true
+            s.buf.end_step()
+            if old && s.base is .Some(b) { s.old_sel = pick(b, s.old_sel, at, on, extend && s.on_old, clicks) }
+            else { s.sel = pick(s.buf, s.sel, at, on, extend, clicks) }
+            s.on_old = old
+        }
+        // ponytail: scrolls past the edge only while the mouse moves, add a timer if holding still matters
+        .Drag { at, geo, row } => {
+            if s.on_old {
+                s.old_sel.caret = at
+                let col = if s.base is .Some(b) { b.col_of(b.line_of(at), at) } else { 0 }
+                s.reveal_at(row, col, geo)
+            } else { s.move_to(at, true); s.reveal(geo) }
+        }
+        .Release => s.dragging = false
+        .Key { key, mods, geo } => s.key(key, mods, geo)
+        .Type { text, geo } => {
+            s.composing = ""
+            if s.on_old { s.say_old(); return }
+            s.goal = .None
+            s.put(text, .Typing)
+            s.reveal(geo)
+        }
+        .Compose(text) => if !s.on_old { s.composing = text.clone() }
+        .Tick => { if s.bar is .None || s.bar is .Note(_) { s.todo = .Some(.CheckDisk) } }
+        .SaveAndClose => { s.closing = true; s.bar = .None; s.todo = .Some(.Save); cmds.focus(EDITOR()) }
+        .Reload => { s.bar = .None; s.todo = .Some(.Reload); cmds.focus(EDITOR()) }
+        .KeepMine => { s.bar = .None; s.todo = .Some(.KeepMine); cmds.focus(EDITOR()) }
+        .Dismiss => { s.bar = .None; s.closing = false; cmds.focus(EDITOR()) }
+        .ToggleDiff(geo) => { s.toggle_diff(geo); cmds.focus(EDITOR()) }
+        .NextChange { back, geo } => {
+            s.next_change(back, geo)
+            cmds.focus(EDITOR())
+        }
+        .Revert { hunk, geo } => { s.revert(hunk, geo); cmds.focus(EDITOR()) }
+        .Resolve { keep, geo } => { s.resolve(keep, geo); cmds.focus(EDITOR()) }
+        // The rest are for the whole window.
+        _ => ()
+    }
+}

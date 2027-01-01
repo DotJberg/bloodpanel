@@ -1,0 +1,104 @@
+/// Draws the list beside the text: unsaved files, what changed since `HEAD`, and the folder.
+namespace bloodpanel
+
+fn letter_color(letter: str) -> ui.Color {
+    rgb(match letter {
+        "A" | "U" => 0x8CC277
+        "M" => 0x7FAEE3
+        "D" | "!" => 0xE8776F
+        _ => 0x918A85
+    })
+}
+
+pub fn LIST() -> ui.Id { ui.key("root").child("list") }
+
+/// Width of the strip that resizes the list.
+const EDGE_W: f32 = 6.0
+
+pub fn draw_list(a: App, mut v: ui.View<Msg>, geo: Geo, width: f32) {
+    let height = v.height()
+    let rows = a.rows()
+    let look = v.style(ui.Style { bg: .Some(rgb(0x171518)), clip_children: true })
+    let picked = if a.in_list { a.picked_row(rows) } else { rows.len() }
+    v.col("list", ui.Box { w: .Fixed(width - EDGE_W), h: .Fill, style: look }) { mut v =>
+        let first = std.num.min((a.list_top / ROW_H.to_f64()).to_u64(), rows.len() - 1)
+        let end = std.num.min(first + (height / ROW_H).to_u64() + 2, rows.len())
+        let top = (first.to_f64() * ROW_H.to_f64() - a.list_top).to_f32()
+        v.list("rows", ui.Box { h: .Fill }, ui.ListAt { first, end, anchor: first, top, sticky: .None, count: rows.len() }) { mut v =>
+            for i in first..end { draw_row(a, rows[i], i, i == picked, mut v, geo) }
+        }
+    }
+    v.on_input_masked(ui.InputMask.of(.Wheel).with(.Key).union(ui.InputMask.focus_change())) { move ev =>
+        match ev.kind {
+            .Wheel { dy, precise, .. } => .Send(.ScrollList { dy: dy * if precise { 1.0 } else { ROW_H * 3.0 }, h: height })
+            .Focus => .Send(.ListFocus(true))
+            .Blur => .Send(.ListFocus(false))
+            .Key { key, .. } if window_key(key, ev.mods) => .Pass
+            // Saving, undo and the other shortcuts still mean the file on screen.
+            .Key { key, .. } if ev.mods.cmd => .Send(.Key { key, mods: ev.mods, geo })
+            .Key { key: .F { n }, .. } => .Send(.Key { key: .F { n }, mods: ev.mods, geo })
+            .Key { key: .Tab, .. } => .Pass
+            .Key { key, .. } => .Send(.ListKey { key, geo, h: height })
+            _ => .Pass
+        }
+    }
+    let edge = v.style(ui.Style { bg: .Some(rgb(if a.sizing || a.over_edge { 0x4A3A3E } else { 0x171518 })) })
+    v.col("edge", ui.Box { w: .Fixed(EDGE_W), h: .Fill, style: edge }) { _ => () }
+    v.on_input_masked(ui.InputMask.pointer()) { move ev =>
+        match ev.kind {
+            .Down { button: .Left, .. } => .Send(.Edge { over: true, held: true })
+            .Move if a.sizing => .Send(.ListWidth(ev.rect.x + ev.x + EDGE_W / 2.0))
+            .Move if !a.over_edge => .Send(.Edge { over: true, held: false })
+            .Up { .. } | .Cancel | .Leave => .Send(.Edge { over: false, held: false })
+            _ => .Pass
+        }
+    }
+}
+
+/// Shortcuts that belong to the window, whichever part has the keyboard.
+pub fn window_key(key: ui.KeyIn, mods: ui.Mods) -> bool {
+    mods.cmd && (key == .Char { ch: 'b' } || (mods.shift && (key == .Char { ch: 'e' } || key == .Char { ch: 'E' })))
+}
+
+fn draw_row(a: App, row: Row, ix: u64, picked: bool, mut v: ui.View<Msg>, geo: Geo) {
+    let here = if a.at < a.files.len() { a.files[a.at].path.clone() } else { "" }
+    match row {
+        .Heading(text) => {
+            let words = v.style(ui.Style { color: .Some(rgb(0x918A85)), font: ui.Font.sized(11.0, ui.FACE_MEDIUM) })
+            v.row_ix(ix, ui.Box { h: .Fixed(ROW_H), align: .Center, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+                v.text_box("text", if text == "Changes" && a.branch != "" { "$text on ${a.branch}" } else { text.clone() }, .Fill, .Hug, words)
+            }
+        }
+        .Unsaved(i) => {
+            let f = a.files[i]
+            draw_file(mut v, ix, a.short(f.path), 0, "\u{25CF}", rgb(0xF4EFEA), false, picked, .Open { path: f.path.clone(), diff: false, geo })
+        }
+        .Changed(i) => {
+            let c = a.changes[i]
+            draw_file(mut v, ix, a.short(c.path), 0, c.letter, letter_color(c.letter), c.path == here, picked, .Open { path: c.path.clone(), diff: true, geo })
+        }
+        .Item(i) => {
+            let item = a.items[i]
+            let mark = a.marks.get_cloned_str(item.path) ?? ""
+            let color = if mark == "" || item.folder { rgb(0xD8D1CB) } else { letter_color(mark) }
+            let name = if item.folder { "${if item.open { "\u{25BE}" } else { "\u{25B8}" }} ${item.name}" } else { item.name.clone() }
+            draw_file(mut v, ix, name, item.depth, mark, color, item.path == here, picked,
+                if item.folder { .Fold(item.path.clone()) } else { .Open { path: item.path.clone(), diff: false, geo } })
+        }
+    }
+}
+
+priv fn draw_file(mut v: ui.View<Msg>, ix: u64, name: str, depth: u64, mark: str, color: ui.Color, here: bool, picked: bool, move msg: Msg) {
+    let look = v.style(ui.Style {
+        bg: .Some(rgb(if picked { 0x6B2A30 } else if here { 0x3A2A2E } else { 0x171518 }))
+        hover_bg: .Some(rgb(if picked { 0x6B2A30 } else if here { 0x3A2A2E } else { 0x242025 }))
+        clip_children: true
+    })
+    let words = v.style(ui.Style { color: .Some(color) })
+    v.row_ix(ix, ui.Box { h: .Fixed(ROW_H), align: .Center, gap: 8.0, style: look, pad: ui.Insets { left: 12.0 + depth.to_f32() * 14.0, right: 12.0, specified: true } }) { mut v =>
+        v.on_click(move msg)
+        if here || picked { v.describe(ui.SELECTED, "") }
+        v.text_box("name", name, .Fill, .Hug, words)
+        if mark != "" { v.text("mark", mark, words) }
+    }
+}

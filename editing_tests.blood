@@ -1,16 +1,16 @@
 namespace bloodpanel
 
-fn typed(mut s: App, text: str) {
+fn typed(mut s: Editor, text: str) {
     let cmds = ui.Cmds.new<Msg>()
-    for i in 0..text.len() { on(mut s, .Type { text: text[i..i + 1].clone(), geo: GEO }, mut cmds) }
+    for i in 0..text.len() { s.on(.Type { text: text[i..i + 1].clone(), geo: GEO }, mut cmds) }
 }
 
-fn chord(mut s: App, ch: u32, shift: bool) { press(mut s, .Char { ch }, ui.Mods { cmd: true, shift }) }
+fn chord(mut s: Editor, ch: u32, shift: bool) { press(mut s, .Char { ch }, ui.Mods { cmd: true, shift }) }
 
-fn select(mut s: App, anchor: u64, caret: u64) { s.sel = ui.doc.Selection { anchor, caret } }
+fn select(mut s: Editor, anchor: u64, caret: u64) { s.sel = ui.doc.Selection { anchor, caret } }
 
 test "typing undoes a word at a time" {
-    let s = App.open("a.txt", "")
+    let s = Editor.open("a.txt", "")
     typed(mut s, "one two")
     assert s.buf.text() == "one two"
     chord(mut s, 'z', false)
@@ -25,7 +25,7 @@ test "typing undoes a word at a time" {
 }
 
 test "moving the caret starts a new undo step" {
-    let s = App.open("a.txt", "")
+    let s = Editor.open("a.txt", "")
     typed(mut s, "ab")
     press(mut s, .Left, ui.Mods {})
     press(mut s, .Right, ui.Mods {})
@@ -35,7 +35,7 @@ test "moving the caret starts a new undo step" {
 }
 
 test "undoing back to the saved version clears the unsaved mark" {
-    let s = App.open("a.txt", "x")
+    let s = Editor.open("a.txt", "x")
     typed(mut s, "a")
     s.buf.mark_saved()
     assert !s.buf.dirty()
@@ -93,7 +93,7 @@ test "colors stay right after editing above them" {
 }
 
 test "erasing by character, word and line" {
-    let s = App.open("a.txt", "one two  three")
+    let s = Editor.open("a.txt", "one two  three")
     select(mut s, 14, 14)
     press(mut s, .Backspace, ui.Mods {})
     assert s.buf.text() == "one two  thre"
@@ -109,7 +109,7 @@ test "erasing by character, word and line" {
 }
 
 test "backspace removes a whole Windows line break or emoji" {
-    let s = App.open("a.txt", "a\r\nb👩‍💻")
+    let s = Editor.open("a.txt", "a\r\nb👩‍💻")
     select(mut s, s.buf.len(), s.buf.len())
     press(mut s, .Backspace, ui.Mods {})
     assert s.buf.text() == "a\r\nb"
@@ -119,7 +119,7 @@ test "backspace removes a whole Windows line break or emoji" {
 }
 
 test "enter keeps indentation and the file's line breaks" {
-    let s = App.open("a.rs", "fn a() {\r\n  b()\r\n}")
+    let s = Editor.open("a.rs", "fn a() {\r\n  b()\r\n}")
     assert s.buf.indent == "  "
     select(mut s, 15, 15)
     press(mut s, .Enter, ui.Mods {})
@@ -129,7 +129,7 @@ test "enter keeps indentation and the file's line breaks" {
 }
 
 test "tab indents one line, or every selected line, in one step" {
-    let s = App.open("a.txt", "a\n\nb\nc")
+    let s = Editor.open("a.txt", "a\n\nb\nc")
     press(mut s, .Tab, ui.Mods {})
     assert s.buf.text() == "    a\n\nb\nc"
     // Ends at the start of "c", so "c" stays put. Empty lines don't gain spaces.
@@ -144,7 +144,7 @@ test "tab indents one line, or every selected line, in one step" {
 }
 
 test "copy and cut take the whole line when nothing is selected" {
-    let s = App.open("a.txt", "one\ntwo\nthree")
+    let s = Editor.open("a.txt", "one\ntwo\nthree")
     select(mut s, 5, 5)
     chord(mut s, 'x', false)
     let assert .Some(.Copy(text)) = s.todo
@@ -153,7 +153,7 @@ test "copy and cut take the whole line when nothing is selected" {
 }
 
 test "keys, text and accents reach the editor through the window" {
-    let s = App.open("a.txt", "")
+    let s = Editor.open("a.txt", "")
     feed(mut s, [
         .Focus { id: EDITOR() }, .Commit { text: "h" }, .Key { key: .Space }, .Key { key: .Tab }
         .Preedit { text: "´" }
@@ -165,16 +165,22 @@ test "keys, text and accents reach the editor through the window" {
     assert s.composing == ""
 }
 
-test "closing asks first only when something is unsaved" {
-    let s = App.open("a.txt", "")
+test "closing asks about each unsaved file, one at a time" {
+    let a = App { files: [Editor.open("a.txt", ""), Editor.open("b.txt", ""), Editor.open("c.txt", "")] }
     let cmds = ui.Cmds.new<Msg>()
-    on(mut s, .CloseAsked, mut cmds)
-    assert s.bar is .None
+    a.on(.CloseAsked, mut cmds)
     assert cmds.len() == 1
-    typed(mut s, "x")
-    on(mut s, .CloseAsked, mut cmds)
-    assert s.bar is .Closing
-    press(mut s, .Escape, ui.Mods {})
-    assert s.bar is .None
-    feed(mut s, [])
+    typed(mut a.files[0], "x")
+    typed(mut a.files[2], "x")
+    a.on(.CloseAsked, mut cmds)
+    assert a.at == 0
+    assert a.files[0].bar is .Closing
+    a.on(.CloseAnyway, mut cmds)
+    assert a.at == 2
+    assert a.files[2].bar is .Closing
+    a.on(.Dismiss, mut cmds)
+    assert a.files[2].bar is .None
+    // Backing out forgets the earlier answer too.
+    a.on(.CloseAsked, mut cmds)
+    assert a.at == 0
 }

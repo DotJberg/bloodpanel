@@ -11,7 +11,7 @@ fn with_file(text: [u8], mode: u32, body: |str| -> ()) needs { std.sys.Env, std.
     body(path)
 }
 
-fn edited(path: str) -> App needs { std.sys.Fs } {
+fn edited(path: str) -> Editor needs { std.sys.Fs } {
     let assert .Ok(s) = open(path)
     let _ = s.buf.edit(ui.doc.Selection {}, "new ", .Typing)
     move s
@@ -144,6 +144,34 @@ test "a new file is created on save, and a missing folder is reported" {
             t.save()
             assert t.bar is .Note(_)
             assert t.buf.dirty()
+        }?
+    }
+}
+
+test "a file opened through a link gets the same protection" {
+    provide { std.sys.Host, std.os.Libc } {
+        with_file("text", 0o644) { path =>
+            let link = "$path.link"
+            std.os.symlink(path, link) ?? ()
+            // Something else changes it while there are unsaved edits here.
+            let s = edited(link)
+            std.sys.Fs.write_atomic(path, "theirs, and longer") ?? ()
+            s.save()
+            assert s.bar is .Changed
+            assert read(path) == "theirs, and longer"
+            // A linked folder opens as a folder.
+            let dir: str = std.path.parent(path) ?? ""
+            std.os.symlink(dir, "$dir/loop") ?? ()
+            let assert .Ok(a) = open_any("$dir/loop")
+            assert a.root == dir
+            assert a.items[0].folder
+        }?
+        with_file("text", 0o444) { path =>
+            std.os.symlink(path, "$path.link") ?? ()
+            let s = edited("$path.link")
+            s.save()
+            assert read(path) == "text"
+            assert s.buf.dirty()
         }?
     }
 }
