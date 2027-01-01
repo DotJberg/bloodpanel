@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Kinds of files that Linux doesn't know by itself. -->
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <mime-type type="application/vnd.apache.parquet">
+    <comment>Parquet table</comment>
+    <glob pattern="*.parquet"/>
+  </mime-type>
+  <mime-type type="application/x-ndjson">
+    <comment>JSON Lines</comment>
+    <sub-class-of type="text/plain"/>
+    <glob pattern="*.jsonl"/>
+    <glob pattern="*.ndjson"/>
+  </mime-type>
+</mime-info>

@@ -1,0 +1,16 @@
+[Desktop Entry]
+Type=Application
+Name=BloodPanel
+GenericName=Text Editor
+Comment=Read and edit code and data
+Exec=bloodpanel %f
+Icon=bloodpanel
+Terminal=false
+StartupNotify=false
+StartupWMClass=Bloodpanel
+Categories=Utility;TextEditor;
+Keywords=code;diff;git;json;csv;parquet;markdown;
+# Only for Open With. Every kind of code counts as text/plain.
+MimeType=text/plain;text/markdown;text/csv;text/tab-separated-values;application/json;application/x-ndjson;application/yaml;application/toml;application/xml;text/xml;application/vnd.apache.parquet;inode/directory;
+# KDE's way to say that other programs go first.
+InitialPreference=1

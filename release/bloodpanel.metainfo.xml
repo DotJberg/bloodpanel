@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>com.dotjberg.bloodpanel</id>
+  <name>BloodPanel</name>
+  <summary>Read and edit code and data</summary>
+  <developer id="com.dotjberg"><name>Jarrett Goldberg</name></developer>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <description>
+    <p>A fast, lightweight text editor for reading code you didn't write. It shows what changed since the last Git commit, opens CSV, JSON and Parquet files as tables and records, shows Markdown as a page, and finds and replaces text in a whole folder.</p>
+  </description>
+  <launchable type="desktop-id">bloodpanel.desktop</launchable>
+  <url type="homepage">https://dotjberg.com</url>
+  <content_rating type="oars-1.1"/>
+  <releases><release version="VERSION" date="DATE"/></releases>
+</component>
