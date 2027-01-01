@@ -304,7 +304,7 @@ fn Data.say(d: Data, step: u64) -> str {
 priv fn words_w(text: str) -> f32 { if text == "" { 0.0 } else { name_w(text) * 1.05 + 10.0 } }
 priv fn button_w(text: str) -> f32 { name_w(text) + 32.0 }
 
-/// About how wide all of it is at a step.
+/// About how wide all of it is at a step. Goes by what `draw_controls` draws, so change them together.
 fn App.controls_w(a: App, s: Editor, order: [u64], step: u64) -> f32 {
     let w: f32 = 8.0
     let d = s.data

@@ -54,6 +54,7 @@ pub struct Needle {
     leads: Vec<u8> = []
     regex: Option<regex.Matcher> = .None
     /// For a regex that looks ahead or behind, or back at a group, which the quick one can't do.
+    /// Where one choice starts another (`a|ab`), this takes the first one and the quick one the longer one.
     slow: Option<regex.PcreMatcher> = .None
     /// The regex asks for a line break, so it sees the whole text instead of one line at a time.
     pub whole: bool = false

@@ -337,6 +337,7 @@ fn App.follow(mut a: App, link: u64) {
         let n: Option<u64> = try std.text.parse_u64(part[1..part.find("-") ?? part.len()])
         if n is .Some(line) { spot = .Some((line, 1)) }
     }
+    // Any other kind could start any program, and the page may come from anywhere.
     if path.contains(":") { a.files[a.at].bar = .Note("BloodPanel can't open links like $to."); return }
     let full = a.linked(path)
     a.todo = .Some(.Follow { path: move full, part: move part, to: if spot is .Some((line, col)) { .Some(Goto { line: line.saturating_sub(1), col: col.saturating_sub(1) }) } else { .None } })
@@ -385,6 +386,8 @@ fn App.main_id(a: App) -> ui.Id { if a.search.open { SEARCH() } else { EDITOR() 
 /// What has the keyboard while no file is open.
 fn App.idle_id(a: App) -> ui.Id { if a.list { LIST() } else { a.start_id() } }
 
+/// Changes the state for one message. Always call `App.perform` after it, which carries out what this
+/// leaves in `todo` and fetches what shows.
 pub fn App.on(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     match msg {
         .Tip { text, at } => {

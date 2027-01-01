@@ -72,6 +72,7 @@ pub fn develop(from: str, want: f32, out: str) -> Result<(), str> needs { std.sy
     if !(st.kind is .File) || st.len > PICTURE_BYTES { return .Err("it isn't a file, or it's too big") }
     let read: Option<Vec<u8>> = try std.sys.Fs.read(path)
     let .Some(bytes) = read else { return .Err("it can't be read") }
+    // Only the first picture of a GIF that moves.
     let made: Option<image.Image> = try image.decode(bytes, image.Caps.default())
     let size: Option<(f32, f32)> = .None
     if made is .None && !MAC {

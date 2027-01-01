@@ -1,6 +1,6 @@
 #!/bin/bash
 # Makes the Linux downloads in release/out:  release/linux.sh
-# Needs what AGENTS.md lists for building, and: sudo apt-get install -y patchelf dpkg-dev unzip desktop-file-utils appstream
+# Needs what docs/releasing.md lists for Linux.
 set -euo pipefail; umask 022
 cd "$(dirname "$0")/.."
 field() { sed -n "s/^ *$1: \"\(.*\)\"/\1/p" package.blood | head -1; }

@@ -105,7 +105,8 @@ pub enum Keep { Current, Incoming, Both }
 @derive(Copy)
 pub struct Geo { pub w: f32, pub h: f32, pub cw: f32, pub wide: bool = false, pub pt: f32 = FONT_PT }
 
-/// Height of a line of text, of a row in a table, and of the column names, at this text size.
+/// Height of a line of text, of a row in a table, and of the column names, at this text size. Use these
+/// instead of a constant, because people can change the size.
 pub fn Geo.line(g: Geo) -> f32 { std.f32.round(g.pt * LINE_H / FONT_PT) }
 pub fn Geo.row(g: Geo) -> f32 { g.line() + 4.0 }
 pub fn Geo.head(g: Geo) -> f32 { g.line() + 8.0 }
