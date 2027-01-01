@@ -34,8 +34,8 @@ try {
     if ($LASTEXITCODE) { throw 'the build failed' }
     # The licences of everything in the program, which have to come with it.
     $toolchain = [regex]::Match((Get-Content package.blood -Raw), '(?m)^\s*toolchain: "([0-9.]+)"').Groups[1].Value
-    $home_ = if ($env:BLOOD_HOME) { $env:BLOOD_HOME } else { "$env:USERPROFILE\.blood" }
-    $texts = @('LICENSE') + @('LICENSE', 'THIRD-PARTY-NOTICES.md', 'UNICODE-LICENSE.txt' | ForEach-Object { "$home_\toolchains\v$toolchain\$_" })
+    if ((& $blood --version) -notmatch "^blood $([regex]::Escape($toolchain)) ") { throw "package.blood asks for Blood $toolchain, and $blood is another one" }
+    $texts = @('LICENSE') + @('LICENSE', 'THIRD-PARTY-NOTICES.md', 'UNICODE-LICENSE.txt' | ForEach-Object { "$(Split-Path (Split-Path $blood))\$_" })
     $texts | ForEach-Object { Get-Content $_ -Raw -Encoding UTF8; "`n========`n" } | Set-Content "$out\LICENSES.txt" -Encoding UTF8
     & $iscc /Q "/DVersion=$version" "/DOut=$out" "$PSScriptRoot\windows.iss"
     if ($LASTEXITCODE) { throw 'the installer failed' }

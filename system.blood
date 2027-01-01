@@ -235,7 +235,27 @@ pub extern service Win {
     fn std_handle(which: i32) -> u64 = "GetStdHandle";
     fn replace_file(@ptr path: [u16], @ptr new: [u16], backup: u64, flags: u32, a: u64, b: u64) -> i32 = "ReplaceFileW";
     fn reg_value(root: u64, @ptr key: [u16], @ptr name: [u16], flags: u32, mut kind: u32, mut value: u32, mut size: u32) -> i32 = "RegGetValueW";
+    fn free_console() -> i32 = "FreeConsole";
+    fn handle_info(handle: u64, what: i32, @ptr mut info: [u16], size: u32) -> i32 = "GetFileInformationByHandleEx";
 }
+
+/// Whether BloodPanel was started from a terminal, which would take it along when it closes.
+fn at_terminal() -> bool needs { std.sys.Stdio, Win } {
+    if !(std.os.target() is .Windows) { return std.sys.Stdio.is_tty(0) }
+    let input = Win.std_handle(-10)
+    // The length in bytes comes first, and then the name.
+    let info: Vec<u16> = Vec.filled(260, 0)
+    if Win.handle_info(input, 2, mut info, 520) != 0 { return is_bash_terminal(std.sys.utf16_slice_to_utf8(info[2..2 + std.num.min(info[0].to_u64() / 2, 258)]) ?? "") }
+    // A window program only gets to see the console, and input from it, once it shares it. Sharing it for
+    // longer would let Ctrl+C close the window.
+    if Win.attach_console(std.u32.MAX) == 0 { return false }
+    let tty = std.sys.Stdio.is_tty(0)
+    let _ = Win.free_console()
+    tty
+}
+
+/// Git Bash's own terminal is a pipe, with a name such as `\msys-1888ae32e00d56aa-pty0-from-master`.
+fn is_bash_terminal(pipe: str) -> bool { (pipe.contains("msys-") || pipe.contains("cygwin-")) && pipe.contains("-pty") }
 
 /// On Windows this is a window program, so that no console opens with it. Started from a terminal, it
 /// has to ask for that one before it can say anything there.

@@ -37,6 +37,11 @@ test "Windows' paths are written with slashes here, and shown with backslashes" 
     assert places("C:/h", "", "").0 == "C:/h/AppData/Roaming/BloodPanel/settings.json"
 }
 
+test "Git Bash's terminal is a pipe with a name of its own" {
+    assert is_bash_terminal("\\msys-1888ae32e00d56aa-pty0-from-master") && is_bash_terminal("\\cygwin-c5e39b7a9d22bafb-pty1-from-master")
+    assert !is_bash_terminal("\\msys-1888ae32e00d56aa-pipe-0x1") && !is_bash_terminal("")
+}
+
 /// Windows sends the person's login to any computer that it asks for a file.
 @target(os: "windows")
 test "a page can't make Windows ask another computer for a picture" {
