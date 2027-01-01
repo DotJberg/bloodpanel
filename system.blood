@@ -126,14 +126,15 @@ fn ask_for(folder: bool, from: str) -> Option<str> needs { std.sys.Process } {
 /// Opens a web address in the browser. The address is checked first, and never seen by a shell.
 fn browse(url: str) -> bool needs { ui.desktop.Host, std.sys.Process } {
     if MAC { return (try ui.desktop.open_url(url)) is .Ok(_) }
-    (try ui.desktop.validate_open_url(url)) is .Ok(_) && start("xdg-open", url)
+    (try ui.desktop.validate_open_url(url)) is .Ok(_) && start("xdg-open", [url.clone()])
 }
 
-/// Starts a program that goes on when this one ends.
-fn start(program: str, arg: str) -> bool needs { std.sys.Process } {
+/// Starts a program that goes on when this one ends, and when the terminal closes.
+fn start(program: str, args: [str]) -> bool needs { std.sys.Process } {
     let cmd = std.sys.command("/bin/sh")
     // The shell leaves it running and ends straight away.
-    for part in ["-c", "command -v \"$0\" >/dev/null || exit 1; \"$0\" \"$1\" >/dev/null 2>&1 &", program.clone(), arg.clone()] { std.sys.arg(mut cmd, part) }
+    for part in ["-c", "command -v \"$0\" >/dev/null || exit 1; trap '' HUP INT; \"$0\" \"$@\" </dev/null >/dev/null 2>&1 &", program.clone()] { std.sys.arg(mut cmd, part) }
+    for arg in args { std.sys.arg(mut cmd, arg) }
     cmd.stdout = .Null
     cmd.stderr = .Null
     let ran: Option<std.sys.Output> = try std.sys.Process.run_status(cmd)

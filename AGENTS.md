@@ -16,6 +16,7 @@ blood build -o bloodpanel
 ./bloodpanel FILE_OR_FOLDER --screenshot out.png     # draw one frame offscreen, to check it without a window
 blood build bloodpanel.bench.main -o /tmp/bloodpanel-bench && /tmp/bloodpanel-bench FILE [WIDTH]
 /tmp/bloodpanel-bench FOLDER WORD     # times a folder search
+release/mac.sh                        # BloodPanel.app and its .dmg, in release/out
 ```
 
 On Linux, the same commands work once these are installed (Ubuntu 26.04, with Clang 21), and the official `wgpu-native` v29 is unpacked into `/usr/local`:
@@ -27,6 +28,9 @@ sudo apt-get install -y libwayland-dev libxkbcommon-dev libfreetype-dev libharfb
 sudo ldconfig
 ```
 
+- `release/mac.sh` signs the app and has Apple check it when `SIGN` and `NOTARY` are set (not tried yet, that needs a Developer ID certificate). Without them it only runs on the Mac that made it. `release/Info.plist` lists BloodPanel under Open With for text, data and folders, and never as the default.
+- Finder hands files to a running app, not on the command line. `hear_files` in `menu.blood` listens for them, and the main loop takes one each round (`next_heard`). To test it, `open -n --env HOME=OTHER -a APP FILE`.
+- From a terminal, BloodPanel starts a copy of itself and gives the terminal back (`start`), because Ctrl+C would lose unsaved edits. `--wait` keeps it there, for programs such as Git. Without a terminal, as from T3 Code, it always stays.
 - No I/O: `buffer.blood` (text, undo, lines and columns), `changes.blood` (comparing two versions, which row shows what, and conflict markers), `editor.blood` (one open file and its keys), `app.blood` (the window: open files, file list, closing).
 - `data.blood` (no I/O): finding rows in CSV, TSV, JSONL and JSON, moving around tables and records, and laying a record out as a page. `parquet.blood`: our own Parquet reader. `problems.blood`: format errors, and the strip that shows them.
 - `find.blood` (no I/O): finding and replacing text in one file, regexes, and `--goto`. `search.blood` (no I/O): the view that searches the folder and replaces in it. `seek.blood`: the thread that does it.

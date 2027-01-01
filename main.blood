@@ -7,11 +7,14 @@ pub fn main() -> u8 {
         // Only for this program itself, see `picture.blood`.
         if asked.len() == 4 && asked[0] == "--picture" { return if develop(asked[1], (std.text.parse_u64(asked[2]) ?? 0).to_f32(), asked[3]) is .Ok(_) { 0 } else { 1 } }
         let .Some(w) = wanted(asked) else {
-            std.sys.Stdio.eprintln("usage: bloodpanel [FILE_OR_FOLDER] [--goto FILE[:LINE[:COLUMN]]] [--screenshot OUT.png]")
+            std.sys.Stdio.eprintln("usage: bloodpanel [FILE_OR_FOLDER] [--goto FILE[:LINE[:COLUMN]]] [--wait] [--screenshot OUT.png]")
             return 2
         }
         match open_wanted(w) {
             .Ok(app) => {
+                // Gives the terminal back, where Ctrl+C would close BloodPanel with its unsaved edits. Another
+                // program, such as Git, can ask it to stay with `--wait`. The copy has no terminal, so it stays.
+                if w.shot == "" && !w.wait && std.sys.Stdio.is_tty(0) && start(std.sys.Process.self_path() ?? "", asked) { return 0 }
                 let a = move app
                 if std.sys.Env.var_non_empty("HOME") is .Some(home) { a.read_settings(home, std.sys.Env.var_non_empty("XDG_CONFIG_HOME") ?? "", std.sys.Env.var_non_empty("XDG_CURRENT_DESKTOP") ?? "") }
                 if w.shot != "" { screenshot(move a, w.shot) } else { run(move a) }
@@ -22,7 +25,7 @@ pub fn main() -> u8 {
 }
 
 /// What the command line asks for. Empty when it doesn't say.
-struct Wanted { path: str = "", goto: str = "", shot: str = "" }
+struct Wanted { path: str = "", goto: str = "", shot: str = "", wait: bool = false }
 
 fn wanted(args: [str]) -> Option<Wanted> {
     let w = Wanted {}
@@ -31,6 +34,7 @@ fn wanted(args: [str]) -> Option<Wanted> {
         let flag = args[i] == "--goto" || args[i] == "--screenshot"
         if flag && (i + 1 == args.len || args[i + 1] == "") { return .None }
         if args[i] == "--goto" { w.goto = args[i + 1].clone() }
+        else if args[i] == "--wait" { w.wait = true }
         else if flag { w.shot = args[i + 1].clone() }
         else if w.path == "" && !args[i].starts_with("--") { w.path = args[i].clone() }
         else { return .None }
@@ -87,6 +91,7 @@ fn run(move app: App) -> u8 needs { ui.desktop.Host, ui.WindowHost, std.sys.Fs, 
     a.ready()
     choose_display()
     keep_memory()
+    hear_files()
     let r = ui.app.Runner.open<ui.app.Main, Msg>()
     defer r.close()
     if !turn(mut r, mut a) || !r.is_open(ui.app.MAIN) { return 2 }
@@ -175,12 +180,17 @@ fn run(move app: App) -> u8 needs { ui.desktop.Host, ui.WindowHost, std.sys.Fs, 
                 asking = false
                 if got is .Some(path) { chosen = path.clone() } else { a.say("$NO_DIALOG Or install zenity or kdialog.") }
             }
+            // One each round, so that a file isn't taken while another is still being opened.
+            let heard = false
+            if chosen == "" && next_heard() is .Some(path) { chosen = path.clone(); heard = true; let _ = Waker.post_event(host, EV_WAKE, 0, 0, 0) }
             if chosen != "" {
                 let geo = layout(a, a.w, a.h, a.cw).geo
                 let _ = r.send(mut a, ui.app.MAIN, .Take { path: move chosen, geo }) { mut a, move msg, mut cmds => a.on(move msg, mut cmds); a.perform(mut cmds, host) }
+                // Several files at once each keep a tab.
+                if heard { a.preview = "" }
             }
             let launch = std.mem.take(mut a.launch)
-            if launch != "" && !start(std.sys.Process.self_path() ?? "", launch) { a.say("Couldn't open a new window for $launch.") }
+            if launch != "" && !start(std.sys.Process.self_path() ?? "", [launch.clone()]) { a.say("Couldn't open a new window for $launch.") }
             let visit = std.mem.take(mut a.visit)
             if visit != "" && !browse(visit) { a.say("Couldn't open $visit.") }
             if std.mem.take(mut a.search.ask) is .Some(ask) { let _ = asks.send(move ask) }

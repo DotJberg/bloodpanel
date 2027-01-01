@@ -33,11 +33,20 @@ const EV_KEY: u64 = 7
 /// Where the item's number starts in its tag. No address of the window reaches that far.
 const TAG_AT: u64 = 48
 
+/// Where the files that Finder hands over wait, and the window to wake for them. Both are in the main
+/// thread's own dictionary, because Blood has no variables that outlive a call from outside.
+const WAITING: std.ffi.CStr = c"bloodpanel.waiting"
+const WINDOW: std.ffi.CStr = c"bloodpanel.window"
+
 /// The Mac's own calls, straight from Objective-C's library, because Blood 0.0.28 refuses its `objc`
 /// package outside Blood itself. An object is its address, and asking 0 for something gives 0.
 pub extern service Menus {
     @c_symbol("bloodpanel_menu_pick")
     priv fn pick_fn() -> std.ffi.CFn<fn(u64, u64, u64) -> ()>;
+    @c_symbol("bloodpanel_open_files")
+    priv fn files_fn() -> std.ffi.CFn<fn(u64, u64, u64, u64) -> ()>;
+    priv fn add_files(class: u64, sel: u64, run: std.ffi.CFn<fn(u64, u64, u64, u64) -> ()>, types: std.ffi.CStr) -> bool = "class_addMethod";
+    priv fn ask_str(of: u64, sel: u64) -> Option<std.ffi.CStr> = "objc_msgSend";
     priv fn class(name: std.ffi.CStr) -> u64 = "objc_getClass";
     priv fn sel(name: std.ffi.CStr) -> u64 = "sel_registerName";
     priv fn add_method(class: u64, sel: u64, run: std.ffi.CFn<fn(u64, u64, u64) -> ()>, types: std.ffi.CStr) -> bool = "class_addMethod";
@@ -60,6 +69,40 @@ pub fn menu_picked(_this: u64, _sel: u64, item: u64) {
     }
 }
 
+priv fn mac_name(text: std.ffi.CStr) -> u64 needs { Menus } { Menus.ask_text(Menus.class(c"NSString"), Menus.sel(c"stringWithUTF8String:"), text) }
+
+priv fn notes() -> u64 needs { Menus } { Menus.ask(Menus.ask(Menus.class(c"NSThread"), Menus.sel(c"mainThread")), Menus.sel(c"threadDictionary")) }
+
+/// Finder, the Dock or `open` handed over files or folders, maybe before there's a window.
+@c_fn("bloodpanel_open_files")
+pub fn files_opened(_this: u64, _sel: u64, _program: u64, urls: u64) {
+    provide { Menus, Waker } {
+        let _ = Menus.ask_with(Menus.ask_with(notes(), Menus.sel(c"objectForKey:"), mac_name(WAITING)), Menus.sel(c"addObjectsFromArray:"), urls)
+        let host = Menus.ask(Menus.ask_with(notes(), Menus.sel(c"objectForKey:"), mac_name(WINDOW)), Menus.sel(c"unsignedLongLongValue"))
+        if host != 0 { let _ = Waker.post_event(host, EV_WAKE, 0, 0, 0) }
+    }
+}
+
+/// Listens for files from Finder. Call it before the window opens, because that's when the Mac hands
+/// over the ones that started BloodPanel.
+pub fn hear_files() needs { Menus } {
+    if !(std.os.target() is .MacOs) { return }
+    let _ = Menus.ask_two(notes(), Menus.sel(c"setObject:forKey:"), Menus.ask(Menus.class(c"NSMutableArray"), Menus.sel(c"array")), mac_name(WAITING))
+    let _ = Menus.add_files(Menus.class(c"UiAppDelegate"), Menus.sel(c"application:openURLs:"), Menus.files_fn(), c"v@:@@")
+}
+
+/// The next file or folder from Finder, and nothing when there's none.
+pub fn next_heard() -> Option<str> needs { Menus } {
+    if !(std.os.target() is .MacOs) { return .None }
+    let waiting = Menus.ask_with(notes(), Menus.sel(c"objectForKey:"), mac_name(WAITING))
+    if Menus.ask(waiting, Menus.sel(c"count")) == 0 { return .None }
+    let path = Menus.ask_str(Menus.ask(Menus.ask_with(waiting, Menus.sel(c"objectAtIndex:"), 0), Menus.sel(c"path")), Menus.sel(c"UTF8String"))
+    // Copied before the address goes away.
+    let text: Option<str> = if path is .Some(p) { try p.to_str() } else { .None }
+    let _ = Menus.ask_with(waiting, Menus.sel(c"removeObjectAtIndex:"), 0)
+    .Some(text ?? "")
+}
+
 /// What the Mac calls the keys that are held down.
 priv fn mac_mods(mods: u32) -> u64 {
     (if mods & CMD > 0 { 1u64 << 20 } else { 0 }) | (if mods & SHIFT > 0 { 1u64 << 17 } else { 0 })
@@ -75,6 +118,7 @@ priv fn mac_text(text: str) -> u64 needs { Menus } {
 pub fn add_menus(host: u64) needs { Menus } {
     // Written out, so that none of these calls end up in a program for another system.
     if !(std.os.target() is .MacOs) { return }
+    let _ = Menus.ask_two(notes(), Menus.sel(c"setObject:forKey:"), Menus.ask_with(Menus.class(c"NSNumber"), Menus.sel(c"numberWithUnsignedLongLong:"), host), mac_name(WINDOW))
     let program = Menus.class(c"NSApplication")
     if !Menus.add_method(program, Menus.sel(c"bloodPanelPick:"), Menus.pick_fn(), c"v@:@") { return }
     let bar = Menus.ask(Menus.ask(program, Menus.sel(c"sharedApplication")), Menus.sel(c"mainMenu"))

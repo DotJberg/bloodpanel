@@ -87,6 +87,8 @@ test "the command line can name a file, a spot and a folder" {
     let assert .Some(w) = wanted(["dir", "--goto", "a:3"])
     assert (w.path, w.goto) == ("dir", "a:3")
     assert wanted(["--goto", "a"]) is .Some(_)
+    let assert .Some(w) = wanted(["--wait", "a"])
+    assert w.wait && w.path == "a"
     let all: Vec<Vec<str>> = [["--goto"], ["a", "b"], ["--what"]]
     for bad in all { assert wanted(bad) is .None }
 }
