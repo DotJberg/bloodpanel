@@ -10,7 +10,7 @@
 </div>
 
 > [!NOTE]
-> Nothing to install yet. So far it opens a file or a folder, in color, can edit and save, shows what changed since the last Git commit, and shows CSV, TSV, JSONL and Parquet files as tables and records. It also points out mistakes in CSV, TSV, JSON and JSONL files.
+> Nothing to install yet. So far it opens a file or a folder, in color, can edit and save, shows what changed since the last Git commit, and shows CSV, TSV, JSON, JSONL and Parquet files as tables and records. It also points out mistakes in CSV, TSV, JSON, JSONL, YAML, TOML and XML files.
 
 AI agents write more of our code, so we spend less time typing it and more time checking it. Most editors are still built around typing. BloodPanel is being built for reading first: open a project, see what changed, understand it, fix what needs fixing, and get back to work.
 

@@ -120,6 +120,121 @@ pub fn is_relaxed(path: str, text: str, at: u64) -> bool {
     i + 1 < text.len() && text.byte(i) == '/' && (text.byte(i + 1) == '/' || text.byte(i + 1) == '*')
 }
 
+/// A file that other software fills in later, such as a Helm chart, isn't valid until then.
+/// GitHub's `${{ }}` is part of ordinary YAML.
+pub fn is_template(text: str) -> bool {
+    text.contains("{%") || text.replace("$${{", "").contains("{{")
+}
+
+pub fn yaml_problem(text: str) -> Option<(u64, str)> {
+    let scratch = yaml.ParseScratch.new()
+    let doc = yaml.Doc.new()
+    let opts = yaml.Options { max_nodes: std.u32.MAX.to_u64(), max_decoded_bytes: std.u32.MAX.to_u64(), max_input_bytes: std.u32.MAX.to_u64(), allow_duplicate_keys: false, validate_aliases: true }
+    let read: Result<(), yaml.Error> = try yaml.Doc.parse_all_view_into_with(text, opts, mut scratch, mut doc)
+    let .Err(e) = read else { return .None }
+    let at = text.floor_char_boundary(std.num.min(e.offset, text.len()))
+    let what = match e.kind {
+        // Too big for the checker isn't a mistake.
+        .DepthLimit | .NodeLimit | .AliasLimit | .DecodedLimit | .InputTooLarge => { return .None }
+        // Merging several maps this way is common, and most software accepts it.
+        .DuplicateKey if text[at..text.len()].starts_with("<<") => { return .None }
+        .DuplicateKey => "This name is already used above."
+        .UndefinedAlias => "Nothing above is named this with an &."
+        .InvalidTab => "YAML can't be indented with tabs. Use spaces."
+        // The standard asks for a closing ] or a quote's next line to be indented further, but
+        // most software doesn't, and plenty of files rely on that.
+        .InvalidIndent if e.msg.contains("continuation") => { return .None }
+        .InvalidIndent => "This isn't indented far enough, or too far."
+        .InvalidEscape => "This backslash isn't followed by something YAML knows. Write \\ for a plain backslash."
+        .ImplicitKeyTooLong => "This name is too long."
+        _ if e.msg.contains("unterminated") && e.msg.contains("quoted") => "This quote is never closed."
+        _ if e.msg.contains("unterminated flow") => "A [ or \u{7B} above is never closed."
+        _ if e.msg.starts_with("mapping values") => "This colon can't be here. If it's part of the text, put quotes around the text."
+        _ if e.msg.starts_with("expected ':'") => "There's a colon missing here."
+        _ if e.msg.starts_with("expected ','") => "There's a comma or a closing bracket missing here."
+        _ => "YAML doesn't allow this here: ${e.msg}."
+    }
+    .Some((at, move what))
+}
+
+pub fn toml_problem(text: str) -> Option<(u64, str)> {
+    let read: Result<(), toml.Error> = try toml.check(text)
+    let .Err(e) = read else { return .None }
+    let what = match e.msg {
+        "duplicate key" => "This name is already used above."
+        "table is defined more than once" => "This section is already above."
+        "unterminated string" => "This quote is never closed."
+        "unterminated array" => "This [ is never closed."
+        "expected a value" => "There's a value missing here. Text needs quotes around it."
+        "expected '=' after a key" => "There's an = missing here."
+        "expected a newline after the statement" => "There's something extra after the value."
+        msg => "TOML doesn't allow this here: $msg."
+    }
+    .Some((text.floor_char_boundary(std.num.min(e.offset, text.len())), move what))
+}
+
+pub fn xml_problem(text: str) -> Option<(u64, str)> {
+    let s = xml.Scanner.new()
+    s.push(text)
+    s.finish()
+    // Where the name of each open tag is.
+    let open: Vec<(u64, u64)> = []
+    let whole = false
+    loop {
+        let at = s.offset()
+        let step: Result<xml.Step, xml.Error> = try s.next()
+        let token = match step {
+            .Ok(.Token { token }) => token
+            .Ok(_) => break
+            .Err(.Malformed { at, fault }) => return .Some((text.floor_char_boundary(std.num.min(at, text.len())), match fault {
+                .MissingName | .BadName => "This isn't a valid name. Write &lt; for a plain <."
+                .MissingEquals => "There's an = missing here."
+                .MissingQuote => "This value needs quotes around it."
+                .BadAttribute => "This attribute is already used in this tag, or isn't written correctly."
+                .InvalidComment => "A comment can't have -- in it."
+                .InvalidChar => "There's a hidden character here that XML doesn't allow."
+                .UnexpectedCdataEnd => "]]> can't be used in plain text. Write ]]&gt; instead."
+                _ => "XML doesn't allow this here."
+            }))
+            .Err(.Truncated { at }) => return .Some((std.num.min(at, text.len()), "This tag is never finished."))
+            // Too big for the checker isn't a mistake.
+            .Err(_) => { return .None }
+        }
+        match token.kind {
+            .StartTag | .EmptyTag => {
+                if open.is_empty() && whole { return .Some((at, "There can only be one outermost tag, and it's already closed.")) }
+                whole = true
+                let skip = at + 1
+                if token.kind is .StartTag { open.push((skip, skip + token.name_end - token.name_start)) }
+            }
+            .EndTag => {
+                let name = text[at + 2..at + 2 + token.name_end - token.name_start]
+                if open.is_empty() { return .Some((at, "This closes <$name>, which isn't open.")) }
+                let (from, end) = open[open.len() - 1]
+                if text[from..end] != name { return .Some((at, "This closes <$name>, but <${text[from..end]}> on line ${line_in(text, from)} is still open.")) }
+                open.truncate(open.len() - 1)
+            }
+            .Text | .Cdata if open.is_empty() => {
+                let k = at
+                while k < s.offset() && (text.byte(k) <= 32 || (k < 3 && text.starts_with("\u{FEFF}"))) { k += 1 }
+                if k < s.offset() { return .Some((k, "This text is outside the outermost tag.")) }
+            }
+            _ => ()
+        }
+    }
+    if open.len() > 0 {
+        let (from, end) = open[open.len() - 1]
+        return .Some((from - 1, "<${text[from..end]}> is never closed."))
+    }
+    if whole || text.trim() == "" { .None } else { .Some((0, "There's no tag in this file.")) }
+}
+
+fn line_in(text: str, at: u64) -> u64 {
+    let n: u64 = 1
+    for i in 0..at { if text.byte(i) == '\n' { n += 1 } }
+    n
+}
+
 // Showing them.
 
 /// Problems get a strip under the file until they're gone or someone hides it. So does the news
@@ -142,6 +257,7 @@ pub fn Editor.problem_here(s: Editor) -> (u64, bool) {
 
 /// The problem on a line or a row.
 pub fn Data.problem_at(d: Data, place: u64, rows: bool) -> Option<view Problem> from { d } {
+    if d.hidden { return .None }
     let (lo, hi) = (0u64, d.problems.len())
     while lo < hi {
         let mid = lo + (hi - lo) / 2
@@ -218,6 +334,6 @@ fn draw_strip(s: Editor, mut v: ui.View<Msg>, geo: Geo) {
         if n > 1 { v.text("count", "${grouped(i + 1)} of ${grouped(n)}${if n == MOST_PROBLEMS { "+" } else { "" }}", quiet) }
         if n > 1 || !on { ui.kit.button(mut v, "next", if on { "Next problem" } else { "Go to problem" }, small, .Dark, .NextProblem(geo)) }
         if d.view != .Text { ui.kit.button(mut v, "fix", "Fix in text", small, .Dark, .FixProblem(geo)) }
-        ui.kit.button(mut v, "hide", "Hide", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, .Dark, .HideProblems)
+        ui.kit.button(mut v, "hide", "Hide", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, .Dark, .ToggleProblems)
     }
 }

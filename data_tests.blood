@@ -176,12 +176,15 @@ test "JSONL shows a record for each line that has one" {
     assert s.data.view == .Record
     assert s.data.count == 3
     assert s.record(1) == "{\"a\":2}"
-    let j = Editor.open("x.json", "[1, {\"a\": [2, 3]}]")
+    let j = Editor.open("x.json", "[{}, {\"a\": [2, 3]}]")
     j.find_data()
-    assert j.data.view == .Text
-    j.show_as(.Record, GEO)
+    assert j.data.view == .Record
     assert j.data.count == 2
     assert j.record(1) == "{\"a\": [2, 3]}"
+    // A list of plain values is one record.
+    let plain = Editor.open("x.json", "[1, {\"a\": 2}]")
+    plain.find_data()
+    assert plain.data.count == 1
 }
 
 test "Parquet rows come back as JSON" {
@@ -352,4 +355,75 @@ test "settings with comments aren't called broken" {
         s.show_as(.Record, GEO)
         assert s.data.view == .Text
     }
+}
+
+/// The text a problem points at, and what it says.
+fn told(text: str, found: Option<(u64, str)>) -> (str, str) {
+    let .Some((at, what)) = found else { return ("", "fine") }
+    (text[at..std.num.min(at + 3, text.len())].clone(), what.clone())
+}
+
+test "YAML mistakes are explained where they are" {
+    for good in ["a: 1\nb:\n  - x\n  - y: 2\n", "---\na: 1\n---\nb: 2\n", "a: &x {k: 1}\nb:\n  <<: *x\n", "run: echo $${{ github.sha }}\n", "", "# note\n", "a:\n  b: [\n    1\n  ]\n", "a: |\n  text: with: colons\n"] {
+        assert told(good, yaml_problem(good)).1 == "fine"
+    }
+    let say: fn(str) -> (str, str) = { text => told(text, yaml_problem(text)) }
+    assert say("a: 1\na: 2\n") == ("a: ", "This name is already used above.")
+    assert say("a:\n\tb: 1\n").1 == "YAML can't be indented with tabs. Use spaces."
+    assert say("a: \"x\n").1 == "This quote is never closed."
+    assert say("a: *b\n").0 == "*b\n"
+    assert say("a: b: c\n").1 == "This colon can't be here. If it's part of the text, put quotes around the text."
+}
+
+test "TOML mistakes are explained where they are" {
+    let say: fn(str) -> (str, str) = { text => told(text, toml_problem(text)) }
+    assert say("a = 1\n[b]\nc = [1, 2]\n").1 == "fine"
+    assert say("a = 1\na = 2\n") == ("a =", "This name is already used above.")
+    assert say("a = hi\n") == ("hi\n", "There's a value missing here. Text needs quotes around it.")
+    assert say("a 1\n").1 == "There's an = missing here."
+    assert say("a = \"x\n").1 != "fine"
+}
+
+test "XML mistakes are explained where they are" {
+    let say: fn(str) -> (str, str) = { text => told(text, xml_problem(text)) }
+    for good in ["<?xml version=\"1.0\"?>\n<!-- hi -->\n<a b=\"1\"><c/>text &amp; more<d>x</d></a>\n", "\u{FEFF}<a/>", "", "<a><![CDATA[<b>]]></a>"] { assert say(good).1 == "fine" }
+    assert say("<a>\n<b>\n</a>") == ("</a", "This closes <a>, but <b> on line 2 is still open.")
+    assert say("<a><b></b>") == ("<a>", "<a> is never closed.")
+    assert say("</a>") == ("</a", "This closes <a>, which isn't open.")
+    assert say("<a/><b/>") == ("<b/", "There can only be one outermost tag, and it's already closed.")
+    assert say("<a/>x") == ("x", "This text is outside the outermost tag.")
+    assert say("<a b=1/>").1 == "This value needs quotes around it."
+}
+
+test "broken YAML, TOML and XML never confuse the explanation" (seed: u64, mut random: std.Tape) {
+    let parts: Vec<str> = ["a", ": ", "- ", "\n", "  ", "\t", "\"", "'", "[", "]", "{", "}", ",", "&x ", "*x", "!", "|", "#", "=", "<a>", "</a>", "<", "/>", "<!--", "é", "\\", "---\n", "1", "%", "?"]
+    let text = ""
+    for _ in 0..random.pick(14) { text.push(parts[random.pick(parts.len())]) }
+    for found in [yaml_problem(text), toml_problem(text), xml_problem(text)] {
+        let (at, what) = found.clone() ?? (0, "fine")
+        assert at <= text.len()
+        assert text.is_char_boundary(at)
+        assert what != ""
+    }
+}
+
+test "files that are only checked stay text, and their problems can be hidden" {
+    let s = Editor.open("x.yaml", "a: 1\na: 2\n")
+    s.find_data()
+    assert s.data.view == .Text
+    assert !s.data.has_views()
+    assert s.has_strip()
+    let cmds = ui.Cmds.new<Msg>()
+    s.on(.ToggleProblems, mut cmds)
+    assert !s.has_strip()
+    assert s.data.problem_at(1, false) is .None
+    s.on(.Key { key: .Char { ch: 'm' }, mods: ui.Mods { cmd: true, shift: true }, geo: GEO }, mut cmds)
+    assert s.has_strip()
+    let _ = s.buf.edit(ui.doc.Selection { anchor: 5, caret: 6 }, "b", .Typing)
+    for _ in 0..2 { s.on(.Tick, mut cmds) }
+    assert !s.has_strip()
+    // Filled in by other software before anything reads it as YAML.
+    let t = Editor.open("x.yaml", "{{ if .x }}\na: 1\na: 2\n{{ end }}\n")
+    t.find_data()
+    assert !t.has_strip()
 }

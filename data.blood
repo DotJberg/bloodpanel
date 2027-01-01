@@ -15,7 +15,12 @@ pub enum Source {
     /// JSON: a list of records, or one record.
     Json
     Parquet(Parquet)
+    /// Checked for mistakes, but only shown as text.
+    Checked(Checked)
 }
+
+@derive(Copy)
+pub enum Checked { Yaml, Toml, Xml }
 
 /// A value as the table shows it: one line, and cut short when it's long.
 pub struct Cell { pub text: str, pub tone: syntax.Tone }
@@ -77,7 +82,11 @@ pub struct Data {
 pub fn Data.is_table(d: Data) -> bool { d.source is .Delimited(_) || d.source is .Parquet(_) }
 
 /// How a file is shown when it's not text.
-pub fn Data.best(d: Data) -> View { match d.source { .None => .Text, .Lines | .Json => .Record, _ => .Table } }
+pub fn Data.best(d: Data) -> View { match d.source { .None | .Checked(_) => .Text, .Lines | .Json => .Record, _ => .Table } }
+
+/// Whether there's more than one way to show a file. JSON with comments has nothing to fix, but
+/// can't be shown as records either.
+pub fn Data.has_views(d: Data) -> bool { d.best() != .Text && !(d.blocked && d.problems.is_empty()) }
 
 // Finding the rows.
 
@@ -89,11 +98,13 @@ pub fn Editor.find_data(mut s: Editor) {
     else if name.ends_with(".tsv") || name.ends_with(".tab") { s.data.source = .Delimited('\t') }
     else if name.ends_with(".jsonl") || name.ends_with(".ndjson") { s.data.source = .Lines }
     else if name.ends_with(".json") { s.data.source = .Json }
+    else if name.ends_with(".yaml") || name.ends_with(".yml") { s.data.source = .Checked(.Yaml) }
+    else if name.ends_with(".toml") { s.data.source = .Checked(.Toml) }
+    else if name.ends_with(".xml") || name.ends_with(".svg") || name.ends_with(".xsd") || name.ends_with(".xsl") || name.ends_with(".plist") { s.data.source = .Checked(.Xml) }
     else { return }
     s.index()
     if !s.conflicts.is_empty() { return }
-    // JSON is often settings or code, so it starts as text.
-    if s.data.source is .Json { s.data.waiting = s.data.problems.len() > 0; s.start_at_problem(); return }
+    if s.data.best() == .Text { s.start_at_problem(); return }
     s.data.view = s.data.best()
     s.settle()
 }
@@ -227,9 +238,15 @@ pub fn Editor.index(mut s: Editor) {
             } else {
                 let p = std.json.Pull.new(text[base..text.len()])
                 let listed: Option<()> = try items(mut p, mut rows)
+                // A list of plain values reads better whole.
+                for (from, _) in rows { if text.byte(base + from) != '{' { listed = .None; break } }
                 for i in 0..rows.len() { rows[i] = (rows[i].0 + base, rows[i].1 + base) }
                 if listed is .None || rows.is_empty() { rows.clear(); rows.push((base, text.len())) }
             }
+        }
+        .Checked(kind) => {
+            let found = match kind { .Yaml => yaml_problem(text), .Toml => toml_problem(text), .Xml => xml_problem(text) }
+            if found is .Some((at, what)) && !is_template(text) { wrong.push((0, at, move what)) }
         }
         _ => ()
     }
@@ -383,7 +400,7 @@ fn Data.pick(mut d: Data, row: u64, col: u64, geo: Geo) {
 /// Switches between text, table and record, staying on the same row.
 pub fn Editor.show_as(mut s: Editor, to: View, geo: Geo) {
     let was = s.data.view
-    if was == to || s.data.source is .None { return }
+    if was == to || s.data.best() == .Text { return }
     s.data.typed = ""
     if to == .Text {
         if s.data.source is .Parquet(_) { return }
@@ -424,13 +441,13 @@ fn Editor.go(mut s: Editor, row: u64, geo: Geo) {
 pub fn Editor.look_again(mut s: Editor, geo: Geo) {
     s.data.look = false
     s.index()
-    if s.data.view != .Text { return }
+    if s.data.view != .Text || s.data.best() == .Text { return }
     if s.data.problems.len() > 0 { s.data.waiting = true }
     else if s.data.waiting && !s.data.blocked && !s.diffing && s.conflicts.is_empty() { s.show_as(s.data.best(), geo) }
 }
 
 fn Editor.say_read_only(mut s: Editor) {
-    s.bar = .Note(if s.locked is .Some(why) { why.clone() } else { "You can only edit this file as text. Choose Show as text first." })
+    s.bar = .Note(if s.locked is .Some(why) { why.clone() } else { "You can only edit this file as text. Choose Text above, or press Cmd+Shift+V." })
 }
 
 fn Editor.data_key(mut s: Editor, key: ui.KeyIn, mods: ui.Mods, geo: Geo) {
@@ -446,6 +463,7 @@ fn Editor.data_key(mut s: Editor, key: ui.KeyIn, mods: ui.Mods, geo: Geo) {
                 s.todo = std.mem.take(mut s.data.page[0].todo)
             }
             'v' | 'V' if mods.shift => s.show_as(.Text, geo)
+            'm' | 'M' if mods.shift => s.data.hidden = !s.data.hidden
             'd' | 'D' => if !(s.base is .None) { s.show_as(.Text, geo); s.toggle_diff(geo) }
             'x' | 'X' | 'v' | 'V' | 'z' | 'Z' => s.say_read_only()
             _ => ()
@@ -501,7 +519,7 @@ pub fn Editor.data_on(mut s: Editor, msg: Msg, mut cmds: ui.Cmds<Msg>) -> bool {
     match msg {
         .Show { view, geo } => { s.show_as(view, geo); cmds.focus(EDITOR()); return true }
         .NextProblem(geo) => { s.next_problem(geo); cmds.focus(EDITOR()); return true }
-        .HideProblems => { s.data.hidden = true; cmds.focus(EDITOR()); return true }
+        .ToggleProblems => { s.data.hidden = !s.data.hidden; cmds.focus(EDITOR()); return true }
         _ if s.data.view == .Text => return false
         .FixProblem(geo) => {
             let (i, _) = s.problem_here()

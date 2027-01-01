@@ -60,7 +60,7 @@ pub fn layout(a: App, w: f32, h: f32, cw: f32) -> Layout {
     let pane = w - x
     if a.at >= a.files.len() { return Layout { geo: Geo { w: pane, h, cw, wide: pane >= SIDE_BY_SIDE_W }, x, header: 0.0, gutter: 0.0, old_w: 0.0 } }
     let s = a.files[a.at]
-    let header = if a.root != "" || !(s.base is .None) || !s.conflicts.is_empty() || !(s.data.source is .None) { HEADER_H } else { 0.0 }
+    let header = if a.root != "" || !(s.base is .None) || !s.conflicts.is_empty() || s.data.has_views() || (s.data.hidden && s.data.problems.len() > 0) { HEADER_H } else { 0.0 }
     let bar = if s.bar is .None && !s.has_strip() { 0.0 } else { BAR_H }
     let wide = pane >= SIDE_BY_SIDE_W
     let old_w = if s.data.view == .Text && s.diffing && wide && !(s.base is .None) { std.f32.floor(pane / 2.0) } else { 0.0 }
@@ -145,11 +145,24 @@ fn draw_header(s: Editor, path: str, mut v: ui.View<Msg>, geo: Geo) {
         if s.diffing || s.hunks.len() > 0 {
             ui.kit.button(mut v, "diff", if s.diffing { "Hide changes" } else { "Show changes" }, quiet, .Dark, .ToggleDiff(geo))
         }
-        // JSON with comments has nothing to fix, but can't be shown as records either.
-        if !(s.data.source is .None) && !(s.data.blocked && s.data.problems.is_empty()) {
-            ui.kit.button(mut v, "data", if s.data.is_table() { "Show as table" } else { "Show records" }, quiet, .Dark, .Show { view: s.data.best(), geo })
-        }
+        draw_toggles(s, mut v, geo)
     }
+}
+
+/// The ways to show this file, always in the same corner, and a way back to hidden problems.
+fn draw_toggles(s: Editor, mut v: ui.View<Msg>, geo: Geo) {
+    let d = s.data
+    let n = d.problems.len()
+    if d.hidden && n > 0 { ui.kit.button(mut v, "problems", "${grouped(n)} ${if n == 1 { "problem" } else { "problems" }}", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, .Dark, .ToggleProblems) }
+    if !d.has_views() { return }
+    let views: Vec<View> = if d.source is .Parquet(_) { [.Table, .Record] } else if d.is_table() { [.Text, .Table, .Record] } else { [.Text, .Record] }
+    let labels: Vec<str> = []
+    let on: u64 = 0
+    for i in 0..views.len() {
+        labels.push(match views[i] { .Text => "Text", .Table => "Table", .Record => "Record" })
+        if views[i] == d.view { on = i }
+    }
+    ui.kit.segments(mut v, "views", labels, on, views.len().to_f32() * 60.0 + 4.0, .Dark) { i => .Show { view: views[i], geo } }
 }
 
 /// 1234567 as 1,234,567.
@@ -171,7 +184,6 @@ fn draw_data_header(s: Editor, mut v: ui.View<Msg>, geo: Geo) {
         v.text("typed", "Go to row ${d.typed}, then press Enter", words)
     } else if d.view == .Table {
         v.text("size", "${grouped(d.count)} ${if d.count == 1 { "row" } else { "rows" }}, ${grouped(d.names.len())} ${if d.names.len() == 1 { "column" } else { "columns" }}", words)
-        if d.count > 0 { ui.kit.button(mut v, "open", "Show record", quiet, .Dark, .Show { view: .Record, geo }) }
     } else {
         if d.odd { v.text("odd", "Not valid JSON", v.style(ui.Style { color: .Some(rgb(0xE6B673)) })) }
         if d.count > 1 {
@@ -179,9 +191,8 @@ fn draw_data_header(s: Editor, mut v: ui.View<Msg>, geo: Geo) {
             ui.kit.button(mut v, "back", "Previous", quiet, .Dark, .Step { back: true, geo })
             ui.kit.button(mut v, "next", "Next", quiet, .Dark, .Step { back: false, geo })
         }
-        if d.is_table() { ui.kit.button(mut v, "table", "Show as table", quiet, .Dark, .Show { view: .Table, geo }) }
     }
-    if !(d.source is .Parquet(_)) { ui.kit.button(mut v, "text", "Show as text", quiet, .Dark, .Show { view: .Text, geo }) }
+    draw_toggles(s, mut v, geo)
 }
 
 fn draw_editor(s: Editor, mut v: ui.View<Msg>, at: Layout) {

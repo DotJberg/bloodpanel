@@ -131,7 +131,8 @@ pub enum Msg {
     NextProblem(Geo)
     /// Opens the text at the problem on screen.
     FixProblem(Geo)
-    HideProblems
+    /// Hides the strip and the marks, or brings them back.
+    ToggleProblems
 }
 
 pub fn Editor.open(path: str, move text: str) -> Editor {
@@ -530,7 +531,8 @@ fn Editor.key(mut s: Editor, key: ui.KeyIn, mods: ui.Mods, geo: Geo) {
         .Char { ch } => {
             if !mods.cmd { return }
             if ch == 'd' || ch == 'D' { s.toggle_diff(geo); return }
-            if (ch == 'v' || ch == 'V') && shift && !(s.data.source is .None) { s.show_as(s.data.best(), geo); return }
+            if (ch == 'v' || ch == 'V') && shift && s.data.best() != .Text { s.show_as(s.data.best(), geo); return }
+            if (ch == 'm' || ch == 'M') && shift { s.data.hidden = !s.data.hidden; return }
             s.shortcut(ch, shift)
             // Copying or selecting everything shouldn't scroll the page away.
             if ch != 'z' && ch != 'Z' && ch != 'x' && ch != 'X' { return }
