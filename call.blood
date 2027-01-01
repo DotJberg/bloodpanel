@@ -111,7 +111,11 @@ fn places_in(paths: [str]) -> Result<(str, Vec<Target>), str> needs { std.sys.Fs
         // A file can have a name that ends in a colon and a number.
         let (path, to) = if st is .Some(_) { (text.clone(), Option.None<Goto>) } else { split_lines(text) }
         // A new file is fine, but there's no line in it to go to.
-        if to is .Some(_) && stat_real(path) is .None { return .Err("there's no file at ${native(path)}") }
+        if to is .Some(_) && stat_real(path) is .None {
+            // Often it's the wrong folder that's the mistake. A full path already says where it looked.
+            let from = if is_full(path) { "" } else { " in ${native(full_path(".") ?? ".")}" }
+            return .Err("there's no file at ${native(path)}$from")
+        }
         out.push(Target { path: move path, to: move to })
     }
     if out.len() > MOST_PLACES { return .Err("can only open $MOST_PLACES files at a time, and these are ${out.len()}") }

@@ -85,7 +85,11 @@ test "several files each get a tab, with the first in front, and mistakes are sa
         assert strip(a) == "b a [c*]"
 
         assert opened([dir.clone(), "$dir/sub"]) is .Err(_)
-        assert opened(["$dir/none:4"]) is .Err(_)
+        // A full path says where it looked, and any other gets the folder with it.
+        let assert .Err(full) = places_in(["$dir/none:4"])
+        assert full == "there's no file at ${native("$dir/none")}"
+        let assert .Err(short) = places_in(["none.zz:4"])
+        assert short == "there's no file at none.zz in ${native(full_path(".") ?? "")}"
         let assert .Ok(_) = opened(["$dir/none"])
         let many: Vec<str> = Vec.filled(MOST_PLACES + 1, "$dir/a")
         assert opened(many) is .Err(_)
