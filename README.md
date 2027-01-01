@@ -37,7 +37,7 @@ AI agents write more of our code, so we spend less time typing it and more time 
 - Shows Markdown as a page, with its pictures
 - Finds and replaces text in a file or a whole folder, with or without a regex
 - Has one search box for files and text
-- Has tabs, and a dark and a light theme
+- Has tabs, and dark and light themes, including Dracula, Nord, Gruvbox and Solarized
 - Runs on macOS, Linux and Windows
 
 It won't have AI features, extensions or a debugger.

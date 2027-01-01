@@ -15,9 +15,9 @@ fn contrast(a: u32, b: u32) -> f64 {
     (std.num.max(x, y) + 0.05) / (std.num.min(x, y) + 0.05)
 }
 
-test "text can be read on everything it's drawn on, in both themes" {
+test "text can be read on everything it's drawn on, in every theme" {
     assert contrast(0xFFFFFF, 0x000000) > 20.99
-    for hue in [DARK, LIGHT] {
+    for hue in [DARK, LIGHT, DRACULA, NORD, GRUVBOX, SOLARIZED] {
         let code: Vec<u32> = [hue.text, hue.soft, hue.quiet, hue.keyword, hue.string, hue.constant, hue.kind, hue.function, hue.property]
         let behind: Vec<u32> = [hue.page, hue.add_soft, hue.add_strong, hue.cut_soft, hue.cut_strong, hue.select, hue.hit, hue.mark, hue.mark_here, hue.base, hue.incoming, hue.cell, hue.cell_row]
         for k in [0.5f32, 0.75f32] { behind.push(mix(hue.page, hue.hit, k)) }
@@ -29,7 +29,30 @@ test "text can be read on everything it's drawn on, in both themes" {
         for b in [hue.side, hue.bar, hue.hover, hue.here] { pairs.push((hue.quiet, b)) }
         for b in [hue.button, hue.button_hover, hue.on, hue.tab, hue.problem_bar] { pairs.push((hue.text, b)) }
         for (a, b) in pairs { if contrast(a, b) < 4.5 { assert "$a on $b, as decimals" == "" } }
-        // Outlines don't have to be read, only seen.
+        // Outlines and the cursor don't have to be read, only seen.
         for b in [hue.page, hue.side, hue.bar] { assert contrast(hue.outline, b) >= 3.0 }
+        assert contrast(hue.red, hue.page) >= 3.0
+    }
+}
+
+test "every theme and the cursor's color are remembered" {
+    provide { std.sys.Host, std.os.Libc, Win } {
+        let temp = std.r#test.TempDir.with_prefix("bloodpanel")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let home = temp.path()
+        for (theme, _) in THEMES {
+            for red in [true, false] {
+                let a = App {}
+                a.read_settings(home, home)
+                a.on(.SetTheme(theme), mut ui.Cmds.new<Msg>())
+                a.on(.SetBloodCursor(red), mut ui.Cmds.new<Msg>())
+                assert a.todo is .Some(.SaveSettings)
+                a.save_settings()
+                let b = App {}
+                b.read_settings(home, home)
+                let hue = b.hues()
+                assert b.theme == theme && hue.caret == .Some(if red { hue.red } else { hue.text })
+            }
+        }
     }
 }

@@ -153,6 +153,9 @@ pub enum Msg {
     /// The pointer is on a button with a name, has been for a moment, or has left it.
     Tip { text: str, at: ui.Rect }
     TipDue
+    /// Time for the cursor to go or come back, and whether the window is the one in use.
+    Blink
+    Active(bool)
     TipOff
     /// The scroll strip is held at `y`, or let go of.
     Bar { y: f32, geo: Geo }
@@ -186,6 +189,7 @@ pub enum Msg {
     /// Opens the settings, or closes them if they're open. `false` always closes them.
     Settings(bool)
     SetTheme(Theme)
+    SetBloodCursor(bool)
     /// Makes the text this many points larger. 0 is back to normal.
     Zoom(i64)
     SetWebImages(bool)

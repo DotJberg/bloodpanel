@@ -70,6 +70,13 @@ pub struct App {
     pub list: bool = false
     pub side: Side = .Files
     pub theme: Theme = .System
+    /// Whether the cursor in the text is red, or else the color of the text.
+    pub blood_cursor: bool = true
+    /// Whether the window is the one in use, and whether the system lets cursors blink.
+    pub active: bool = false
+    pub blinks: bool = true
+    /// Half blinks of the cursor since anyone did anything.
+    pub beat: u64 = 0
     pub tip: Option<Tip> = .None
     /// Set once the window has drawn its first frame.
     pub icons: bool = false
@@ -112,6 +119,18 @@ pub struct App {
     /// Size of the text in files, in points.
     pub pt: f32 = FONT_PT
 }
+
+/// Half blinks until the cursor stays put, about ten seconds. It's odd, so that the cursor shows by then.
+const BEATS: u64 = 19
+
+/// Whether the cursor in the text is the one that blinks now. It's still there when something else has the keyboard.
+pub fn App.blinking(a: App) -> bool {
+    a.active && a.blinks && a.beat < BEATS && !a.choosing && !a.search.open && !a.in_list && a.at < a.files.len()
+        && a.files[a.at].data.view == .Text && !a.files[a.at].find.open
+}
+
+/// Whether the cursor shows. It stays for two half blinks, because the first can be almost over after a key.
+pub fn App.caret_shows(a: App) -> bool { !a.blinking() || a.beat < 2 || a.beat % 2 == 1 }
 
 /// The smallest and the largest text, in points.
 const PT_LEAST: f32 = 9.0
@@ -397,9 +416,11 @@ pub fn App.on(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             return
         }
         .TipDue => { if std.mem.take(mut a.tip) is .Some(tip) { tip.shows = true; a.tip = .Some(move tip) }; return }
+        .Blink => { a.beat += 1; return }
+        .Active(on) => { a.active = on; a.beat = 0; return }
         // These come by themselves.
         .Tick | .Fresh(_) | .Answer(_) | .Pictured { .. } | .Size { .. } | .SaveMore | .GlowBeat => ()
-        _ => a.tip = .None
+        _ => { a.tip = .None; a.beat = 0 }
     }
     if msg is .Key { .. } || msg is .Type { .. } || msg is .Compose(_) { a.typing = 2 } else if msg is .Tick { a.typing = a.typing.saturating_sub(1) }
     if a.search_on(msg, mut cmds) || a.tabs_on(msg, mut cmds) || a.settings_on(msg, mut cmds) { return }

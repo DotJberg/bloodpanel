@@ -143,16 +143,60 @@ test "whatever happens to the tabs, they match the files and no edit gets lost" 
     }
 }
 
-test "the settings open from their button, and close with Escape or a click beside them" {
+test "the settings open from their button, and close with their cross, Escape or a click beside them" {
+    let panel = ui.key("root").child("settings").child("place").child("panel")
+    for (w, h) in [(W, H), (540.0f32, 320.0f32), (540.0f32, 180.0f32)] {
+        let a = App { root: "/p", list: true, at: NO_FILE, icons: true, w, h }
+        let scene = ui.Scene.open<Msg>(64, w, h)
+        let shell = ui.FakeShell {}
+        let _ = scene.step_with(a, mut shell, ui.OutlineText {}, draw)
+        for way in 0..3 {
+            a.on(.Settings(true), mut ui.Cmds.new<Msg>())
+            scene.invalidate()
+            let _ = scene.step_with(a, mut shell, ui.OutlineText {}, draw)
+            let assert .Some(at) = scene.rect_of(panel)
+            let assert .Some(cross) = scene.rect_of(panel.child("head").child("close"))
+            // All of it is in the window, in the middle. What doesn't fit scrolls.
+            assert at.x >= 0.0 && at.y >= 0.0 && std.f32.abs(at.x * 2.0 + at.w - w) < 2.0 && std.f32.abs(at.y * 2.0 + at.h - h) < 2.0
+            let ways: Vec<Vec<ui.Input>> = [click(cross.x + 13.0, cross.y + 13.0), [.Key { key: .Escape }], click(at.x - 4.0, at.y + 20.0)]
+            // A click on the panel itself leaves it open.
+            let inside = click(at.x + 40.0, at.y + 20.0)
+            for closes in [false, true] {
+                let events: [ui.Input] = if closes { ways[way] } else { inside }
+                for ev in events {
+                    scene.input_with(mut a, ev, draw) { mut a, move msg, move cmds => a.on(move msg, mut cmds); move cmds }
+                    let _ = scene.step_with(a, mut shell, ui.OutlineText {}, draw)
+                }
+                assert a.choosing != closes
+            }
+        }
+    }
     let a = App { root: "/p", list: true, at: NO_FILE, icons: true, w: W, h: H }
     feed_app(mut a, click(200.0, H - 18.0))
     assert a.choosing
-    feed_app(mut a, click(W - 40.0, 100.0))
-    assert !a.choosing
-    feed_app(mut a, click(200.0, H - 18.0))
-    // A click on the panel itself leaves it open.
-    feed_app(mut a, click(100.0, H - LIST_FOOT - 8.0))
-    assert a.choosing
-    feed_app(mut a, [.Key { key: .Escape }])
-    assert !a.choosing
+}
+
+test "the cursor blinks while nothing happens, then stays, and only where the keyboard is" {
+    let cmds = ui.Cmds.new<Msg>()
+    let a = App { files: [Editor.open("a.txt", "one")], at: 0 }
+    assert !a.blinking() && a.caret_shows()
+    a.on(.Active(true), mut cmds)
+    let seen = ""
+    while a.blinking() { seen.push(if a.caret_shows() { "1" } else { "0" }); a.on(.Blink, mut cmds) }
+    assert seen == "1101010101010101010" && a.caret_shows()
+    // A key starts it again, and it shows while someone types.
+    a.on(.Type { text: "x", geo: TAB_GEO }, mut cmds)
+    a.on(.Blink, mut cmds)
+    assert a.blinking() && a.caret_shows()
+    a.on(.Blink, mut cmds)
+    assert !a.caret_shows() && a.hues().caret is .None
+    // What comes by itself doesn't count.
+    a.on(.Tick, mut cmds)
+    assert !a.caret_shows()
+    a.on(.Settings(true), mut cmds)
+    assert !a.blinking() && a.caret_shows()
+    a.on(.Settings(false), mut cmds)
+    assert a.blinking()
+    a.blinks = false
+    assert !a.blinking() && a.caret_shows()
 }

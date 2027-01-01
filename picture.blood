@@ -187,7 +187,7 @@ fn App.picture_from(a: App, address: str) -> Option<str> {
 
 /// Finds the pictures for the page on screen, and orders the ones that haven't been fetched.
 fn App.find_pictures(mut a: App) needs { std.sys.Fs } {
-    let light = a.hues().page == LIGHT.page
+    let light = a.hues().theme is .Light
     let now = (a.pictures_rev, light, a.web_images)
     if a.files[a.at].data.paper.found == .Some(now) { return }
     let fits: Vec<Fit> = []
@@ -210,7 +210,7 @@ fn App.find_pictures(mut a: App) needs { std.sys.Fs } {
 /// Orders a picture again when its file has changed.
 fn App.check_pictures(mut a: App) needs { std.sys.Fs } {
     if a.at >= a.files.len() || a.files[a.at].data.view != .Page { return }
-    let light = a.hues().page == LIGHT.page
+    let light = a.hues().theme is .Light
     for i in 0..a.files[a.at].data.paper.shots.len() {
         let shot = a.files[a.at].data.paper.shots[i]
         let want = shot.w

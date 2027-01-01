@@ -1,7 +1,12 @@
 /// The popup with what people can choose.
 namespace bloodpanel
 
-const SETTINGS_W: f32 = 320.0
+/// It has to fit in the smallest window, which is 540 points wide.
+const SETTINGS_W: f32 = 516.0
+const SETTINGS_PAD: f32 = 20.0
+/// Room above and below it, and the height of its title.
+const SETTINGS_EDGE: f32 = 12.0
+const SETTINGS_HEAD: f32 = 52.0
 
 /// Handles the popup's messages. False when it's something else.
 fn App.settings_on(mut a: App, msg: Msg, mut cmds: ui.Cmds<Msg>) -> bool {
@@ -11,42 +16,56 @@ fn App.settings_on(mut a: App, msg: Msg, mut cmds: ui.Cmds<Msg>) -> bool {
             if !a.choosing { cmds.focus(a.main_id()) }
         }
         .SetTheme(theme) => { a.theme = theme; a.todo = .Some(.SaveSettings) }
+        .SetBloodCursor(on) => { a.blood_cursor = on; a.todo = .Some(.SaveSettings) }
         .SetWebImages(on) => { a.web_images = on; a.todo = .Some(.SaveSettings) }
         _ => return false
     }
     true
 }
 
-/// Just above its button, in the corner under the file list.
+/// In the middle of the window, over everything else. Only what's under the title scrolls, when the window is too small for it.
 fn draw_settings(a: App, mut v: ui.View<Msg>, hue: Hues) {
     let cover = v.style(ui.Style { overlay: true, blocks_input: true })
     v.stack("settings", ui.Box { h: .Fill, style: cover }) { mut v =>
         v.key(.Escape, ui.Mods {}, .Settings(false))
         v.key(.Char { ch: ',' }, ui.Mods { cmd: true }, .Settings(false))
-        v.rect("outside", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }) })
+        v.rect("outside", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0, 0.4)) }) })
         v.on_click(.Settings(false))
         v.decorative()
-        v.col("place", ui.Box { h: .Fill, justify: .End, pad: ui.Insets { left: SIDE_PAD, bottom: LIST_FOOT, specified: true } }) { mut v =>
+        v.col("place", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
             let look = v.style(ui.Style {
                 overlay: true, blocks_input: true, bg: .Some(rgb(hue.side)), border_w: 1.0, border: .Some(rgb(hue.edge)), radius: 10.0
-                pad: ui.Insets.all(16.0), shadow_blur: 24.0, shadow_dy: 8.0, shadow_alpha: 0.3
+                shadow_blur: 32.0, shadow_dy: 10.0, shadow_alpha: 0.35
             })
-            v.col("panel", ui.Box { w: .Fixed(SETTINGS_W), gap: 8.0, style: look }) { mut v =>
+            v.col("panel", ui.Box { w: .Fixed(SETTINGS_W), style: look }) { mut v =>
                 v.describe_dialog()
-                let head = v.style(ui.Style { color: .Some(rgb(hue.text)), font: ui.Font.sized(14.0, ui.FACE_SEMIBOLD) })
-                let name = v.style(ui.Style { color: .Some(rgb(hue.text)), font: ui.Font.sized(12.5, ui.FACE_MEDIUM) })
-                let more = v.style(ui.Style { color: .Some(rgb(hue.soft)), font: ui.Font.sized(11.5, ui.FACE_REGULAR) })
-                let wide = SETTINGS_W - 32.0
-                v.text("title", "Settings", head)
-                v.spacer("a", .Fill, .Fixed(2.0))
-                v.text("theme_name", "Theme", name)
-                let themes: Vec<Theme> = [.System, .Light, .Dark]
-                choices(mut v, hue, "theme", ["System", "Light", "Dark"], match a.theme { .System => 0, .Light => 1, .Dark => 2 }, wide) { i => .SetTheme(themes[i]) }
-                v.spacer("b", .Fill, .Fixed(4.0))
-                v.text("web_name", "Pictures from the web in Markdown", name)
-                choices(mut v, hue, "web", ["Show", "Hide"], if a.web_images { 0 } else { 1 }, wide) { i => .SetWebImages(i == 0) }
-                v.text_box("web_more", "The site a picture comes from can tell that it was opened, the same as in a browser.", .Fill, .Hug, more)
+                v.row("head", ui.Box { h: .Fixed(SETTINGS_HEAD), align: .Center, pad: ui.Insets { left: SETTINGS_PAD, right: 12.0, specified: true } }) { mut v =>
+                    v.text_box("title", "Settings", .Fill, .Hug, v.style(ui.Style { color: .Some(rgb(hue.text)), font: ui.Font.sized(15.0, ui.FACE_SEMIBOLD) }))
+                    icon_button(mut v, hue, "close", "Close  esc", "xmark", .Quiet, .Settings(false))
+                }
+                v.scroll("all", ui.Box { max_h: v.height() - SETTINGS_EDGE * 2.0 - SETTINGS_HEAD, gap: 20.0, pad: ui.Insets { left: SETTINGS_PAD, right: SETTINGS_PAD, bottom: SETTINGS_PAD, specified: true } }) { mut v =>
+                    v.col("theme", ui.Box { gap: 8.0 }) { mut v =>
+                        v.text("name", "Theme", v.style(ui.Style { color: .Some(rgb(hue.text)), font: ui.Font.sized(12.5, ui.FACE_MEDIUM) }))
+                        let names: Vec<str> = []
+                        let on: u64 = 0
+                        for i in 0..THEMES.len { names.push(THEMES[i].1.clone()); if THEMES[i].0 == a.theme { on = i } }
+                        choices(mut v, hue, "pick", names, on, SETTINGS_W - SETTINGS_PAD * 2.0) { i => .SetTheme(THEMES[i].0) }
+                    }
+                    setting(mut v, hue, "cursor", "Cursor", "", ["Blood red", "Same as text"], a.blood_cursor) { on => .SetBloodCursor(on) }
+                    setting(mut v, hue, "web", "Pictures from the web in Markdown", "The site a picture comes from can tell that it was opened, the same as in a browser.", ["Show", "Hide"], a.web_images) { on => .SetWebImages(on) }
+                }
             }
         }
+    }
+}
+
+/// One setting with two choices: what it's for on the left, and the choices on the right. `first` is whether the first one is on.
+fn setting(mut v: ui.View<Msg>, hue: Hues, key: str, name: str, more: str, labels: [str], first: bool, send: |bool| -> Msg) {
+    v.row(key, ui.Box { align: .Center, gap: 20.0 }) { mut v =>
+        v.col("words", ui.Box { gap: 4.0 }) { mut v =>
+            v.text_box("name", name, .Fill, .Hug, v.style(ui.Style { color: .Some(rgb(hue.text)), font: ui.Font.sized(12.5, ui.FACE_MEDIUM) }))
+            if more != "" { v.text_box("more", more, .Fill, .Hug, v.style(ui.Style { color: .Some(rgb(hue.soft)), font: ui.Font.sized(11.5, ui.FACE_REGULAR) })) }
+        }
+        choices(mut v, hue, "pick", labels, if first { 0 } else { 1 }, 190.0) { i => send(i == 0) }
     }
 }

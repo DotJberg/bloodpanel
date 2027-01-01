@@ -117,7 +117,8 @@ pub fn draw(a: App, mut v: ui.View<Msg>) {
                 v.col("main", ui.Box { h: .Fill }) { mut v => draw_main(a, mut v, hue, at) }
             }
         }
-        if a.choosing { draw_settings(a, mut v, hue) } else if a.tip is .Some(tip) && tip.shows { draw_tip(tip, mut v, hue) }
+        if a.choosing { draw_settings(a, mut v, hue) }
+        if a.tip is .Some(tip) && tip.shows { draw_tip(tip, mut v, hue) }
     }
     if a.choosing { return }
     v.key(.Char { ch: 'b' }, ui.Mods { cmd: true }, .ToggleList)
@@ -745,9 +746,9 @@ fn draw_code(s: Editor, mut v: ui.View<Msg>, hue: Hues, geo: Geo, first: u64, en
             let (x0, x1) = (b.col_of(line, from), b.col_of(line, word))
             let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x0.to_f32() * geo.cw - left, y + geo.line() - 3.0, std.num.max(x1, x0 + 1).to_f32() * geo.cw - x0.to_f32() * geo.cw, 2.0), fill: rgb(hue.problem) })
         }
-        if !s.on_old && b.tones is .None && s.sel.caret >= start && s.sel.caret <= stop {
+        if hue.caret is .Some(color) && !s.on_old && b.tones is .None && s.sel.caret >= start && s.sel.caret <= stop {
             let x = b.col_of(line, s.sel.caret).to_f32() * geo.cw - left
-            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y + 2.0, 2.0, geo.line() - 4.0), fill: rgb(hue.red) })
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y + 2.0, 2.0, geo.line() - 4.0), fill: rgb(color) })
         }
         // While an accent or a Japanese word is being composed, the rest of the line makes room for it.
         let split = s.composing.len() > 0 && line == b.line_of(s.sel.caret)

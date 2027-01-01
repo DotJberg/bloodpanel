@@ -46,6 +46,7 @@ pub extern service Menus {
     @c_symbol("bloodpanel_open_files")
     priv fn files_fn() -> std.ffi.CFn<fn(u64, u64, u64, u64) -> ()>;
     priv fn add_files(class: u64, sel: u64, run: std.ffi.CFn<fn(u64, u64, u64, u64) -> ()>, types: std.ffi.CStr) -> bool = "class_addMethod";
+    fn steady_cursor() -> bool = "AXPrefersNonBlinkingTextInsertionIndicator";
     priv fn ask_str(of: u64, sel: u64) -> Option<std.ffi.CStr> = "objc_msgSend";
     priv fn class(name: std.ffi.CStr) -> u64 = "objc_getClass";
     priv fn sel(name: std.ffi.CStr) -> u64 = "sel_registerName";

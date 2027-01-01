@@ -177,6 +177,16 @@ fn light_in(text: str) -> bool {
     true
 }
 
+/// Whether the system lets cursors blink, which some people find hard to read beside. `file` is the second of `places`.
+fn lets_blink(file: str) -> bool needs { std.sys.Fs, std.sys.Process, Menus, Win } {
+    if std.os.target() is .MacOs { return !Menus.steady_cursor() }
+    if std.os.target() is .Windows { return Win.caret_blink() != std.u32.MAX }
+    if !file.ends_with("/kdeglobals") { return !((said_by("gsettings", ["get", "org.gnome.desktop.interface", "cursor-blink"]) ?? "").starts_with("false")) }
+    let read: Option<Vec<u8>> = try std.sys.Fs.read(file)
+    if read is .Some(bytes) { for line in std.text.from_utf8_lossy(bytes).split("\n") { if line == "CursorBlinkRate=0" { return false } } }
+    true
+}
+
 /// Asks for a file or a folder with the desktop's own dialog, and waits for the answer. Empty when
 /// someone changed their mind, and nothing when there's no such dialog. Linux has none that takes both.
 fn ask_for(folder: bool, from: str) -> Option<str> needs { std.sys.Process } {
@@ -235,6 +245,7 @@ pub extern service Win {
     fn std_handle(which: i32) -> u64 = "GetStdHandle";
     fn replace_file(@ptr path: [u16], @ptr new: [u16], backup: u64, flags: u32, a: u64, b: u64) -> i32 = "ReplaceFileW";
     fn reg_value(root: u64, @ptr key: [u16], @ptr name: [u16], flags: u32, mut kind: u32, mut value: u32, mut size: u32) -> i32 = "RegGetValueW";
+    fn caret_blink() -> u32 = "GetCaretBlinkTime";
     fn free_console() -> i32 = "FreeConsole";
     fn console_page() -> u32 = "GetConsoleCP";
     fn allow_front(pid: u32) -> i32 = "AllowSetForegroundWindow";

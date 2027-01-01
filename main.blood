@@ -68,6 +68,7 @@ fn shell(a: App, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
     sh.on_close(.CloseAsked)
     sh.on_quit(.CloseAsked)
     sh.every("disk", std.time.seconds(1), .Tick)
+    if a.blinking() { sh.every("blink", std.time.millis(530), .Blink) }
     if a.tip is .Some(tip) && !tip.shows { sh.every("tip", std.time.millis(450), .TipDue) }
     if a.at < a.files.len() && a.files[a.at].glow is .Some(glow) && glow.beat < GLOW_BEATS { sh.every("glow", std.time.millis(33), .GlowBeat) }
 }
@@ -205,6 +206,11 @@ fn run(move app: App) -> u8 needs { ui.desktop.Host, ui.WindowHost, std.sys.Fs, 
             if visit != "" && !browse(visit) { a.say("Couldn't open $visit.") }
             if std.mem.take(mut a.search.ask) is .Some(ask) { let _ = asks.send(move ask) }
             if r.window(ui.app.MAIN) is .Some(info) {
+                if a.active != info.focused {
+                    // The setting can only have changed while another window was in use.
+                    if info.focused { a.blinks = lets_blink(a.system_file) }
+                    let _ = r.send(mut a, ui.app.MAIN, .Active(info.focused)) { mut a, move msg, mut cmds => a.on(move msg, mut cmds) }
+                }
                 if pt != a.pt {
                     pt = a.pt
                     let _ = r.with_window(ui.app.MAIN) { mut w => cw = std.num.max(w.measure_text("0000000000", pt, ui.FACE_MONO, "") / 10.0, 1.0) }
