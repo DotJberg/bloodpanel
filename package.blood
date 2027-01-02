@@ -1,6 +1,6 @@
 Package {
     name: "bloodpanel"
-    version: "0.2.1"
+    version: "0.2.2"
     toolchain: "0.0.30"
     entry: "bloodpanel.main"
     windows: Windows { icon: "assets/logo/bloodpanel.ico", product: "BloodPanel", description: "BloodPanel", copyright: "Copyright (c) 2026 Jarrett Goldberg" }
