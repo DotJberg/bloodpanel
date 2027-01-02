@@ -77,6 +77,7 @@ pub fn draw_table(s: Editor, mut v: ui.View<Msg>, hue: Hues, at: Layout) {
         let y = std.num.max((ev.y - geo.head()).to_f64() + d.top, 0.0)
         let row = (y / geo.row().to_f64()).to_u64()
         match ev.kind {
+            .Focus => .Send(.InBox(.None))
             .Down { button: .Left, clicks } if ev.y >= geo.head() && row < d.count => {
                 let x = ev.x - at.gutter + left
                 let col: u64 = 0

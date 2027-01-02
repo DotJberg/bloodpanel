@@ -1111,6 +1111,7 @@ pub fn draw_page(s: Editor, r: Ruler, mut v: ui.View<Msg>, hue: Hues, geo: Geo) 
     v.on_input { move ev =>
         let (near, on, link) = p.spot(text, r, ev.x - left, ev.y.to_f64() + top)
         match ev.kind {
+            .Focus => .Send(.InBox(.None))
             .Down { button: .Left, clicks } => .Send(.Press { at: near, on, extend: ev.mods.shift, clicks })
             .Move if page.dragging => .Send(.Drag { at: near, geo, row: 0 })
             .Move if (link > 0) != p.over => .Send(.OverLink(link > 0))

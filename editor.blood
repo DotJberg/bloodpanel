@@ -190,6 +190,10 @@ pub enum Msg {
     Settings(bool)
     SetTheme(Theme)
     SetBloodCursor(bool)
+    /// The box that has the keyboard, if it's in one.
+    InBox(Option<ui.Id>)
+    /// A click on the strip at the top, or a double click. `had` had the keyboard until then.
+    Strip { had: ui.Id, twice: bool }
     /// Makes the text this many points larger. 0 is back to normal.
     Zoom(i64)
     SetWebImages(bool)

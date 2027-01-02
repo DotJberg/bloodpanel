@@ -161,6 +161,7 @@ fn run(move app: App) -> u8 needs { ui.desktop.Host, ui.WindowHost, std.sys.Fs, 
                 if !front { restore_quietly() }
                 if front || !show_window() { let _ = r.with_window(ui.app.MAIN) { mut w => w.set_visible(true) } }
             }
+            if std.mem.take(mut a.zooming) { zoom_window() }
             for order in std.mem.take(mut a.orders) { let _ = orders.send(order.clone()) }
             while painted.try_recv() is .Ok(new) {
                 let picture = Picture { w: new.w, h: new.h }

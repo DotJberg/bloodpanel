@@ -812,5 +812,9 @@ pub fn draw_query(mut v: ui.View<Msg>, hue: Hues, label: str, field: ui.TextFiel
         pad: ui.Insets.xy(10.0, 6.0), radius: 6.0, focus_for: v.scope_id().child("query")
         bg: .Some(rgb(hue.page)), color: .Some(rgb(words)), border_w: 1.0, border: .Some(rgb(hue.outline))
     })
+    let id = v.scope_id().child("query")
     v.text_field("query", label, field, ui.FieldSpec { h: .Fixed(30.0), style: box }, send)
+    v.on_input_masked(ui.InputMask.focus_change()) { move ev =>
+        match ev.kind { .Focus => .Send(.InBox(.Some(id))), .Blur => .Send(.InBox(.None)), _ => .Pass }
+    }
 }

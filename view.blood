@@ -11,8 +11,8 @@ const TITLE_EDGE: f32 = 88.0
 /// Height of the names above the two versions of a file.
 const SIDES_H: f32 = 22.0
 /// The strip with the window's own buttons. macOS moves the window when it's dragged here, and holds
-/// clicks back to tell the two apart, so nothing in it can be clicked. Elsewhere the window has a title
-/// bar of its own, outside of what's drawn here.
+/// clicks back to tell the two apart, so don't put buttons in it. It leaves a double click
+/// to us. Elsewhere the window has a title bar of its own, outside of what's drawn here.
 pub const TITLE_H: f32 = if MAC { 32.0 } else { 0.0 }
 /// Limits for dragging the edge of the file list.
 const LIST_MIN_W: f32 = 140.0
@@ -111,6 +111,9 @@ pub fn draw(a: App, mut v: ui.View<Msg>) {
                 v.spacer("a", .Fixed(TITLE_EDGE), .Fixed(1.0))
                 v.text_box("name", "${native(path)}$rest", .Fill, .Hug, v.style(ui.Style { color: .Some(rgb(hue.soft)), font }))
                 v.spacer("b", .Fixed(TITLE_EDGE), .Fixed(1.0))
+            }
+            v.on_input_masked(ui.InputMask.pointer()) { move ev =>
+                if ev.kind is .Down { button: .Left, clicks } { .Send(.Strip { had: a.keys_id(), twice: clicks % 2 == 0 }) } else { .Pass }
             } }
             v.row("body", ui.Box { h: .Fill }) { mut v =>
                 if a.list { draw_list(a, mut v, hue, at.geo, at.x) }
@@ -461,6 +464,8 @@ fn draw_editor(s: Editor, mut v: ui.View<Msg>, hue: Hues, at: Layout) {
         let row = std.num.min((y / geo.line().to_f64()).to_u64(), s.buf.lines() + extra_rows(s.gaps(geo)) - 1)
         let in_gutter = ev.x >= at.old_w && ev.x < at.old_w + REVERT_W + 4.0
         match ev.kind {
+            // A box that's gone doesn't say that it lost the keyboard.
+            .Focus => .Send(.InBox(.None))
             .Down { button: .Left, .. } if in_gutter && !(s.revert_at(row, geo) is .None) => .Send(.Revert { hunk: s.revert_at(row, geo) ?? 0, geo })
             .Down { button: .Left, clicks } => {
                 let old = s.diffing && !(s.base is .None) && if geo.wide { ev.x < at.old_w } else { place_of(s.gaps(geo), row) is .Extra { .. } }

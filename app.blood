@@ -90,6 +90,8 @@ pub struct App {
     pub list_w: f32 = 260.0
     /// Whether the file list has the keyboard, and the row it's on, as `App.row_key` names it.
     pub in_list: bool = false
+    /// The box that has the keyboard, for finding or replacing.
+    box: Option<ui.Id> = .None
     pub picked: str = ""
     /// The pointer is over the edge that resizes the list, or is dragging it.
     pub over_edge: bool = false
@@ -104,6 +106,8 @@ pub struct App {
     /// A letter for each changed path, and a dot for each folder that holds one.
     pub marks: std.Map<str, str> = std.Map.new()
     pub todo: Option<Todo> = .None
+    /// The strip at the top was double-clicked, and the window hasn't changed size yet.
+    pub zooming: bool = false
     /// Above 0 for a second or two after a key, so that nothing else takes the next one.
     pub typing: u32 = 0
     pub search: Search = Search {}
@@ -404,6 +408,11 @@ fn unescape(text: str) -> str {
 /// What has the keyboard when the file list doesn't.
 fn App.main_id(a: App) -> ui.Id { if a.search.open { SEARCH() } else { EDITOR() } }
 
+/// What has the keyboard.
+fn App.keys_id(a: App) -> ui.Id {
+    if a.in_list { LIST() } else if a.at < a.files.len() || a.search.open { a.box ?? a.main_id() } else { a.idle_id() }
+}
+
 /// What has the keyboard while no file is open.
 fn App.idle_id(a: App) -> ui.Id { if a.list { LIST() } else { a.start_id() } }
 
@@ -496,6 +505,8 @@ pub fn App.on(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             if a.todo is .None { a.todo = .Some(.LookAround) }
             if a.at < a.files.len() { a.files[a.at].on(.Tick, mut cmds) }
         }
+        .InBox(id) => a.box = id
+        .Strip { had, twice } => { if twice { a.zooming = true }; cmds.focus(had) }
         .Zoom(by) => {
             a.zoom(if by == 0 { FONT_PT } else { a.pt + by.to_f32() })
             if a.at < a.files.len() && a.files[a.at].data.view == .Text { let geo = layout(a, a.w, a.h, a.cw).geo; a.files[a.at].clamp(geo) }

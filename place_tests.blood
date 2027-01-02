@@ -125,3 +125,33 @@ test "every menu item's shortcut does something" {
     }
     assert idle == ""
 }
+
+test "the strip at the top resizes the window on a double click, and never takes the keyboard" {
+    if !MAC { return }
+    let strip: Vec<ui.Input> = [.Down { x: 400.0, y: 15.0 }, .Up { x: 400.0, y: 15.0 }]
+    let wrong = ""
+    for (clicks, zooms) in [(1u64, false), (2, true)] {
+        for (place, id) in [("text", EDITOR()), ("find", FIND()), ("closed find", EDITOR()), ("list", LIST())] {
+            let a = App { root: "/p", home: "/h" }
+            a.files = [Editor.open("/p/a.txt", "one\n")]
+            a.at = 0
+            a.list = place == "list"
+            a.files[0].find.open = place.ends_with("find")
+            let scene = ui.Scene.open<Msg>(64, W, H)
+            let shell = ui.FakeShell {}
+            let events: Vec<ui.Input> = [.Focus { id: if place == "closed find" { FIND() } else { id } }]
+            if place == "closed find" { events.push(.Key { key: .Escape }) }
+            for _ in 0..clicks { events.append_cloned(strip) }
+            let _ = scene.step_with(a, mut shell, ui.OutlineText {}, draw)
+            for ev in events {
+                scene.input_with(mut a, ev, draw) { mut a, move msg, move cmds => a.on(move msg, mut cmds); move cmds }
+                let _ = scene.step_with(a, mut shell, ui.OutlineText {}, draw)
+            }
+            if a.zooming != zooms || scene.focused() != id { wrong.push("$place after $clicks, ") }
+        }
+    }
+    assert wrong == ""
+    let a = App.of(Editor.open("a.txt", "one\n"))
+    feed_app(mut a, [.Down { x: 400.0, y: 300.0 }, .Up { x: 400.0, y: 300.0 }, .Down { x: 400.0, y: 300.0 }, .Up { x: 400.0, y: 300.0 }])
+    assert !a.zooming
+}

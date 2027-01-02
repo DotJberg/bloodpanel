@@ -121,6 +121,17 @@ pub fn show_window() -> bool needs { Menus } {
     false
 }
 
+/// Does what the Mac is set to do when a title bar is double-clicked: fill the screen or go back to the
+/// size from before, unless someone chose to minimize or to do nothing.
+pub fn zoom_window() needs { Menus } {
+    if !(std.os.target() is .MacOs) { return }
+    let window = Menus.ask(Menus.ask(Menus.class(c"NSApplication"), Menus.sel(c"sharedApplication")), Menus.sel(c"mainWindow"))
+    let chosen = Menus.ask_with(Menus.ask(Menus.class(c"NSUserDefaults"), Menus.sel(c"standardUserDefaults")), Menus.sel(c"stringForKey:"), mac_name(c"AppleActionOnDoubleClick"))
+    if Menus.ask_with(chosen, Menus.sel(c"isEqualToString:"), mac_name(c"None")) & 255 != 0 { return }
+    let small = Menus.ask_with(chosen, Menus.sel(c"isEqualToString:"), mac_name(c"Minimize")) & 255 != 0
+    let _ = Menus.ask_with(window, if small { Menus.sel(c"performMiniaturize:") } else { Menus.sel(c"performZoom:") }, 0)
+}
+
 /// What the Mac calls the keys that are held down.
 priv fn mac_mods(mods: u32) -> u64 {
     (if mods & CMD > 0 { 1u64 << 20 } else { 0 }) | (if mods & SHIFT > 0 { 1u64 << 17 } else { 0 })
